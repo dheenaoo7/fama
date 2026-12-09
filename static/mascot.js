@@ -2,6 +2,9 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+
+const MODEL_URL = '/static/bolt.glb'; // built by blender/build_bolt.py
 
 /*
  * Bolt: an original, toy-like 3D robot mascot built from primitives.
@@ -235,7 +238,7 @@ export function createMascot(container) {
   ground.position.set(0, -0.86, 0);
   scene.add(ground);
 
-  const root = new THREE.Group();
+  let root = new THREE.Group();
   scene.add(root);
 
   // Hover base
@@ -310,7 +313,7 @@ export function createMascot(container) {
   const neck = new THREE.Mesh(new THREE.CylinderGeometry(0.1, 0.13, 0.14, 28), metalMat);
   neck.position.set(0, 0.29, 0);
   root.add(neck);
-  const head = new THREE.Group();
+  let head = new THREE.Group();
   head.position.set(0, 0.35, 0);
   root.add(head);
   const headShell = new THREE.Mesh(new RoundedBoxGeometry(0.72, 0.5, 0.56, 6, 0.13), shellMat);
@@ -380,7 +383,7 @@ export function createMascot(container) {
   });
 
   // Antenna
-  const antenna = new THREE.Group();
+  let antenna = new THREE.Group();
   antenna.position.set(0, 0.5, -0.02);
   head.add(antenna);
   const collar = new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0.06, 0.035, 20), metalMat);
@@ -417,6 +420,57 @@ export function createMascot(container) {
     w.mesh.visible = true;
     w.mesh.rotation.set(0, 0, side < 0 ? Math.PI : 0);
   }
+
+  // ---------- swap in the Blender model when it loads ----------
+  // The procedural robot above is the fallback; bolt.glb has the same named,
+  // pivoted parts, so the animation code below drives either one.
+  const liveMaterials = {
+    IrisDisk: irisMat, Mouth: mouthMat, EarGlow: earGlowMat, BaseGlow: glowMat,
+    Stripe: stripeMat, AntennaTip: antennaTipMat, Glint: glintMat,
+  };
+  function adoptModel(gltf) {
+    if (disposed) return;
+    const model = gltf.scene;
+    const byName = (n) => model.getObjectByName(n);
+    const needed = ['Bolt', 'Head', 'Antenna', 'ShoulderL', 'ShoulderR', 'ElbowL', 'ElbowR', 'WristL', 'WristR', 'EyeL', 'EyeR', 'IrisL', 'IrisR'];
+    const missing = needed.filter((n) => !byName(n));
+    if (missing.length) { console.warn('bolt.glb missing nodes, keeping fallback:', missing); return; }
+
+    model.traverse((o) => {
+      if (!o.isMesh) return;
+      const key = Object.keys(liveMaterials).find((k) => o.name.startsWith(k));
+      if (key) { o.material.dispose(); o.material = liveMaterials[key]; }
+      else if (o.material?.isMeshStandardMaterial) o.material.envMapIntensity = o.material.metalness > 0.5 ? 1.1 : 0.9;
+    });
+
+    const oldRoot = root;
+    const newRoot = byName('Bolt');
+    scene.add(model);
+    scene.remove(oldRoot);
+    root = newRoot;
+    head = byName('Head');
+    antenna = byName('Antenna');
+    for (const arm of arms) {
+      const t = arm.side < 0 ? 'L' : 'R';
+      arm.shoulder = byName('Shoulder' + t);
+      arm.elbow = byName('Elbow' + t);
+      arm.wrist = byName('Wrist' + t);
+    }
+    eyeGroups.splice(0, eyeGroups.length, byName('EyeL'), byName('EyeR'));
+    irisHolders.splice(0, irisHolders.length, byName('IrisL'), byName('IrisR'));
+    const bars = [...Array(7).keys()].map((i) => byName('Mouth' + i)).filter(Boolean);
+    if (bars.length === 7) mouthBars.splice(0, mouthBars.length, ...bars);
+    for (const w of waves) head.add(w.mesh);
+
+    // Free the fallback's GPU resources (shared live materials are kept).
+    const keep = new Set(Object.values(liveMaterials));
+    oldRoot.traverse((o) => {
+      o.geometry?.dispose();
+      if (o.material && !keep.has(o.material) && !waves.some((w) => w.mesh === o)) o.material.dispose();
+    });
+    container.dataset.model = 'glb';
+  }
+  new GLTFLoader().load(MODEL_URL, adoptModel, undefined, (err) => console.warn('bolt.glb failed, using fallback', err));
 
   // ---------- view controls ----------
   let isDragging = false;
