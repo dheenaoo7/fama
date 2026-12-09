@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Speech to Text · Hindi + English</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <header>
+    <h1>🎙️ Speech to Text</h1>
+    <p class="sub">Speak Hindi, English or both, and see the text appear as you talk.</p>
+  </header>
+
+  <main>
+    <section class="card recorder">
+      <div class="controls">
+        <label>Engine
+          <select id="engine"></select>
+        </label>
+        <label>Language
+          <select id="language">
+            <option value="">Auto (Hindi + English mix)</option>
+            <option value="hi-IN">Hindi</option>
+            <option value="en-IN">English (India)</option>
+          </select>
+        </label>
+        <button id="record" class="primary">● Start recording</button>
+        <span id="timer" class="muted">00:00</span>
+      </div>
+      <div class="meter"><div id="level"></div></div>
+      <div id="status" class="muted">Ready.</div>
+      <div id="live" class="live" aria-live="polite"><span class="placeholder">Your words will appear here…</span></div>
+    </section>
+
+    <section class="card history">
+      <div class="history-head">
+        <h2>History</h2>
+        <input id="search" type="search" placeholder="Search transcripts…" />
+        <select id="langFilter">
+          <option value="">All languages</option>
+          <option value="mixed">Mixed</option>
+          <option value="hi">Hindi</option>
+          <option value="en">English</option>
+        </select>
+        <button id="new">+ New</button>
+      </div>
+      <ul id="list"></ul>
+      <div class="pager">
+        <button id="prev">‹ Prev</button>
+        <span id="pageInfo" class="muted"></span>
+        <button id="next">Next ›</button>
+      </div>
+    </section>
+  </main>
+
+  <dialog id="editor">
+    <form method="dialog" id="editorForm">
+      <h3 id="editorHeading">Transcript</h3>
+      <label>Title <input id="edTitle" maxlength="200" required /></label>
+      <label>Text <textarea id="edText" rows="10" required></textarea></label>
+      <div id="edSegments" class="segments"></div>
+      <div class="dialog-actions">
+        <button type="button" id="edSpeak">🔊 Read aloud</button>
+        <span class="spacer"></span>
+        <button value="cancel" formnovalidate>Cancel</button>
+        <button value="save" class="primary">Save</button>
+      </div>
+    </form>
+  </dialog>
+
+  <template id="itemTpl">
+    <li class="item">
+      <div class="item-main">
+        <div class="item-title"></div>
+        <div class="item-meta muted"></div>
+        <div class="item-text"></div>
+      </div>
+      <div class="item-actions">
+        <button data-act="speak" title="Read aloud">🔊</button>
+        <button data-act="edit" title="View / edit">✏️</button>
+        <a data-act="export" title="Download .txt">⬇️</a>
+        <button data-act="delete" title="Delete">🗑️</button>
+      </div>
+    </li>
+  </template>
+
+  <script src="/static/app.js" type="module"></script>
+</body>
+</html>

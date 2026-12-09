@@ -1,0 +1,23 @@
+[project]
+name = "procucev-stt"
+version = "0.1.0"
+description = "Add your description here"
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+    "fastapi>=0.166.0",
+    "faster-whisper>=1.2.1",
+    "google-genai>=3.8.0",
+    "numpy>=2.5.5",
+    "psycopg[binary]>=3.3.10",
+    "pydantic-settings>=2.16.4",
+    "python-multipart>=0.0.34",
+    "sqlalchemy>=2",
+    "uvicorn[standard]>=0.56.0",
+]
+
+[dependency-groups]
+dev = [
+    "httpx>=0.29.0",
+    "pytest>=9.2.0",
+]
