@@ -1,0 +1,29 @@
+# Render Blueprint: free web service + free PostgreSQL.
+# Deploy: https://dashboard.render.com/blueprint/new?repo=https://github.com/dheenaoo7/realtime-speech-to-text
+services:
+  - type: web
+    name: bolt-stt
+    runtime: python
+    plan: free
+    region: singapore
+    buildCommand: pip install -r requirements.txt
+    startCommand: uvicorn app.main:app --host 0.0.0.0 --port $PORT --proxy-headers --forwarded-allow-ips="*"
+    healthCheckPath: /healthz
+    envVars:
+      - key: PYTHON_VERSION
+        value: "3.12.7"
+      - key: DATABASE_URL
+        fromDatabase:
+          name: bolt-db
+          property: connectionString
+      - key: GEMINI_API_KEY
+        sync: false # entered in the Render dashboard, never committed
+      - key: WHISPER_MODEL
+        value: "" # the open-source engine needs more RAM than the free plan has
+
+databases:
+  - name: bolt-db
+    plan: free
+    region: singapore
+    databaseName: stt
+    user: stt
