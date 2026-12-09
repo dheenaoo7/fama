@@ -9,6 +9,8 @@ class Settings(BaseSettings):
     database_url: str = "sqlite:///./stt.db"
     gemini_api_key: str | None = None
     gemini_live_model: str = "gemini-3.5-transcribe-live"
+    # Comma-separated names/terms to bias recognition toward (proper nouns, brands).
+    custom_vocabulary: str = "Procucev,Gemini,FastAPI,PostgreSQL"
     # Self-hosted open-source engine (faster-whisper). Set to "" to disable.
     whisper_model: str = "base"
     whisper_compute_type: str = "int8"

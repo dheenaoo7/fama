@@ -22,22 +22,24 @@ class GeminiEngine:
     name = "gemini"
     label = "Gemini Live (gemini-3.5-transcribe-live)"
 
-    def __init__(self, api_key: str | None, model: str):
+    def __init__(self, api_key: str | None, model: str, vocabulary: list[str] | None = None):
         self.api_key = api_key
         self.model = model
+        self.vocabulary = vocabulary or []
         self._client = genai.Client(api_key=api_key, http_options={"api_version": "v1beta"}) if api_key else None
 
     def available(self) -> bool:
         return self._client is not None
 
     def open(self, language: str | None) -> "GeminiSession":
-        return GeminiSession(self._client, self.model, language)
+        return GeminiSession(self._client, self.model, language, self.vocabulary)
 
 
 class GeminiSession:
-    def __init__(self, client: genai.Client, model: str, language: str | None):
+    def __init__(self, client: genai.Client, model: str, language: str | None, vocabulary: list[str]):
         self.client = client
         self.model = model
+        self.vocabulary = vocabulary
         # Empty list = automatic detection, which also handles Hindi/English code-switching.
         self.language_codes = [language] if language else []
         self.events: asyncio.Queue[EngineEvent | None] = asyncio.Queue()
@@ -49,7 +51,10 @@ class GeminiSession:
     async def start(self) -> None:
         config = types.LiveConnectConfig(
             response_modalities=["TEXT"],
-            input_audio_transcription=types.AudioTranscriptionConfig(language_codes=self.language_codes),
+            input_audio_transcription=types.AudioTranscriptionConfig(
+                language_codes=self.language_codes,
+                custom_vocabulary=self.vocabulary or None,
+            ),
         )
         self._cm = self.client.aio.live.connect(model=self.model, config=config)
         self._session = await self._cm.__aenter__()

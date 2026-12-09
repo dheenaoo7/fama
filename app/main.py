@@ -19,7 +19,8 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name
 STATIC = Path(__file__).resolve().parent.parent / "static"
 
 settings = get_settings()
-register(GeminiEngine(settings.gemini_api_key, settings.gemini_live_model))
+vocab = [w.strip() for w in settings.custom_vocabulary.split(",") if w.strip()]
+register(GeminiEngine(settings.gemini_api_key, settings.gemini_live_model, vocab))
 register(WhisperEngine(settings.whisper_model, settings.whisper_compute_type, settings.whisper_device))
 
 

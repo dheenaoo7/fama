@@ -6,3 +6,5 @@ __pycache__/
 samples/*.pcm
 samples/*.aiff
 .DS_Store
+.env.*
+!.env.example
