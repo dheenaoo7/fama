@@ -1,5 +1,5 @@
 [project]
-name = "procucev-stt"
+name = "fama"
 version = "0.1.0"
 description = "Real-time Hindi + English speech-to-text with a talking 3D mascot"
 readme = "README.md"

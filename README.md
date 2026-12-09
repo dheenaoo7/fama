@@ -1,8 +1,10 @@
-# Bolt: real-time Hindi + English speech-to-text
+# Fama: real-time Hindi + English speech-to-text
+
+*Fama, the Roman goddess of voice and spoken word.*
 
 A web app that transcribes live speech as you talk, including mixed Hindi and English
 ("Hinglish"), and keeps a searchable history in PostgreSQL. It also has a **call mode**
-where an original 3D robot, Bolt, listens and talks back like a voice call.
+where Fama's original 3D robot mascot, Bolt, listens and talks back like a voice call.
 
 Built for the Procucev AI Tech Hiring Assignment 1 (Real-time Transcription).
 
@@ -135,6 +137,13 @@ version headlessly. If the GLB fails to load, a built-in Three.js version of Bol
 - **Voice quality:** TTS uses the browser's built-in voices, so quality varies by OS.
 - **Whisper:** good at single-language speech, weak at code-mixed sentences (it writes English
   words in Devanagari), and slow on a small CPU.
+
+## Deploy (Render, free)
+
+`render.yaml` is a Render Blueprint: a free web service plus a free PostgreSQL in Singapore.
+Open https://dashboard.render.com/blueprint/new?repo=https://github.com/dheenaoo7/fama,
+paste `GEMINI_API_KEY` when asked, and apply. The free service sleeps after 15 minutes
+idle, so the first visit takes about 30 s to wake up.
 
 ## AI tools used
 
