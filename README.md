@@ -66,7 +66,7 @@ docker run -d --name stt-pg -e POSTGRES_USER=stt -e POSTGRES_PASSWORD=stt -e POS
 cp .env.example .env      # add your GEMINI_API_KEY (free key from aistudio.google.com)
 
 # 3. Run
-uv sync
+uv sync                       # add --extra whisper for the open-source engine
 uv run uvicorn app.main:app --port 8000
 ```
 
