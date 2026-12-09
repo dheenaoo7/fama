@@ -4,62 +4,55 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Speech to Text · Hindi + English</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🎙️</text></svg>" />
   <link rel="stylesheet" href="/static/styles.css" />
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
+        "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"
+      }
+    }
+  </script>
 </head>
 <body>
-  <header>
-    <h1>🎙️ Speech to Text</h1>
-    <p class="sub">Speak Hindi, English or both, and see the text appear as you talk.</p>
-  </header>
+  <section class="hero" aria-label="Live transcription">
+    <div class="stage">
+      <div class="mascot-column">
+        <div id="mascotMount" class="mascot-mount"></div>
+        <button id="record" class="record-btn" type="button">● Start</button>
+        <div id="status" class="status">Tap Start and speak Hindi, English or both.</div>
+      </div>
+      <div id="rollMount" class="roll-mount"></div>
+    </div>
+    <a class="scroll-hint" href="#history">History ↓</a>
+  </section>
 
-  <main>
-    <section class="card recorder">
-      <div class="controls">
-        <label>Engine
-          <select id="engine"></select>
-        </label>
-        <label>Language
-          <select id="language">
-            <option value="">Auto (Hindi + English mix)</option>
-            <option value="hi-IN">Hindi</option>
-            <option value="en-IN">English (India)</option>
-          </select>
-        </label>
-        <button id="record" class="primary">● Start recording</button>
-        <span id="timer" class="muted">00:00</span>
-      </div>
-      <div class="meter"><div id="level"></div></div>
-      <div id="status" class="muted">Ready.</div>
-      <div id="live" class="live" aria-live="polite"><span class="placeholder">Your words will appear here…</span></div>
-    </section>
-
-    <section class="card history">
-      <div class="history-head">
-        <h2>History</h2>
-        <input id="search" type="search" placeholder="Search transcripts…" />
-        <select id="langFilter">
-          <option value="">All languages</option>
-          <option value="mixed">Mixed</option>
-          <option value="hi">Hindi</option>
-          <option value="en">English</option>
-        </select>
-        <button id="new">+ New</button>
-      </div>
-      <ul id="list"></ul>
-      <div class="pager">
-        <button id="prev">‹ Prev</button>
-        <span id="pageInfo" class="muted"></span>
-        <button id="next">Next ›</button>
-      </div>
-    </section>
-  </main>
+  <section id="history" class="history">
+    <div class="history-head">
+      <h2>History</h2>
+      <input id="search" type="search" placeholder="Search transcripts…" />
+      <select id="langFilter" aria-label="Filter by language">
+        <option value="">All languages</option>
+        <option value="mixed">Hi+En</option>
+        <option value="hi">Hindi</option>
+        <option value="en">English</option>
+      </select>
+      <button id="new" type="button">+ New</button>
+    </div>
+    <ul id="list"></ul>
+    <div class="pager">
+      <button id="prev" type="button">‹ Prev</button>
+      <span id="pageInfo" class="muted"></span>
+      <button id="next" type="button">Next ›</button>
+    </div>
+  </section>
 
   <dialog id="editor">
     <form method="dialog" id="editorForm">
       <h3 id="editorHeading">Transcript</h3>
-      <label>Title <input id="edTitle" maxlength="200" required /></label>
+      <label>Title <input id="edTitle" maxlength="200" /></label>
       <label>Text <textarea id="edText" rows="10" required></textarea></label>
-      <div id="edSegments" class="segments"></div>
       <div class="dialog-actions">
         <button type="button" id="edSpeak">🔊 Read aloud</button>
         <span class="spacer"></span>
@@ -77,8 +70,9 @@
         <div class="item-text"></div>
       </div>
       <div class="item-actions">
+        <button data-act="show" title="Show in the roll">▶</button>
         <button data-act="speak" title="Read aloud">🔊</button>
-        <button data-act="edit" title="View / edit">✏️</button>
+        <button data-act="edit" title="Edit">✏️</button>
         <a data-act="export" title="Download .txt">⬇️</a>
         <button data-act="delete" title="Delete">🗑️</button>
       </div>

@@ -1,5 +1,11 @@
+import { createMascot } from "/static/mascot.js";
+import { createRoll } from "/static/roll.js";
+
 const $ = (s) => document.querySelector(s);
 const PAGE = 10;
+const ENGINE = "gemini";
+const mascot = createMascot($("#mascotMount"));
+const roll = createRoll($("#rollMount"));
 const state = { recording: false, ws: null, ctx: null, stream: null, node: null, started: 0, timer: null, offset: 0, editingId: null };
 
 // ---------- helpers ----------
@@ -14,77 +20,78 @@ async function api(path, opts = {}) {
   return res.status === 204 ? null : res.json();
 }
 
-// ---------- text to speech (browser Web Speech API) ----------
+// ---------- text to speech (browser Web Speech API), mascot reacts to real events ----------
+let pendingUtterances = 0;
+function cancelSpeech() {
+  if (!("speechSynthesis" in window)) return;
+  const was = pendingUtterances > 0 || speechSynthesis.speaking;
+  pendingUtterances = 0;
+  speechSynthesis.cancel();
+  if (was && !state.recording) mascot.setState("idle");
+}
 function speak(text) {
   if (!("speechSynthesis" in window)) return alert("Text-to-speech is not supported in this browser.");
-  speechSynthesis.cancel();
-  // Split on script so Hindi is read by a Hindi voice and English by an English one.
-  const parts = text.match(/[\u0900-\u097F][\u0900-\u097F\s,.!?।]*|[^\u0900-\u097F]+/g) || [text];
+  if (state.recording) return;
+  cancelSpeech();
+  // Split by script so Hindi is read by a Hindi voice and English by an English one.
+  const parts = (text.match(/[\u0900-\u097F][\u0900-\u097F\s,.!?।]*|[^\u0900-\u097F]+/g) || [text]).filter((p) => p.trim());
   const voices = speechSynthesis.getVoices();
   const pick = (code) => voices.find((v) => v.lang.replace("_", "-").startsWith(code));
   for (const p of parts) {
-    if (!p.trim()) continue;
     const u = new SpeechSynthesisUtterance(p);
     const hindi = /[\u0900-\u097F]/.test(p);
     u.lang = hindi ? "hi-IN" : "en-IN";
     u.voice = (hindi ? pick("hi") : pick("en-IN") || pick("en")) || null;
+    pendingUtterances += 1;
+    u.onstart = () => mascot.setState("speaking");
+    u.onboundary = () => mascot.onWord();
+    const done = () => {
+      pendingUtterances = Math.max(0, pendingUtterances - 1);
+      if (pendingUtterances === 0 && !state.recording) mascot.setState("idle");
+    };
+    u.onend = done;
+    u.onerror = done;
     speechSynthesis.speak(u);
   }
 }
 
-// ---------- engines ----------
-async function loadEngines() {
-  const engines = await api("/api/engines");
-  const sel = $("#engine");
-  sel.innerHTML = engines.map((e) => `<option value="${e.name}" ${e.available ? "" : "disabled"}>${esc(e.label)}${e.available ? "" : " (not configured)"}</option>`).join("");
-  const first = engines.find((e) => e.available);
-  if (first) sel.value = first.name; else { $("#record").disabled = true; status("No speech engine is configured on the server."); }
-}
-
 // ---------- live recording ----------
-const live = $("#live");
-function interimEl() {
-  let el = live.querySelector(".interim");
-  if (!el) { el = document.createElement("p"); el.className = "interim"; live.appendChild(el); }
-  return el;
-}
-function addFinal(text, lang) {
-  live.querySelector(".placeholder")?.remove();
-  live.querySelector(".interim")?.remove();
-  const p = document.createElement("p");
-  p.className = "final";
-  p.innerHTML = esc(text) + tag(lang);
-  live.appendChild(p);
-  live.scrollTop = live.scrollHeight;
-}
-
 async function start() {
+  cancelSpeech();
   try {
     state.stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true } });
-  } catch { return status("Microphone permission denied."); }
-
-  live.innerHTML = "";
+  } catch {
+    mascot.setState("error");
+    return status("Microphone permission denied.");
+  }
+  $("#record").disabled = true;
   status("Connecting…");
   const proto = location.protocol === "https:" ? "wss" : "ws";
-  const params = new URLSearchParams({ engine: $("#engine").value, language: $("#language").value });
-  const ws = new WebSocket(`${proto}://${location.host}/ws/transcribe?${params}`);
+  const ws = new WebSocket(`${proto}://${location.host}/ws/transcribe?engine=${ENGINE}`);
   ws.binaryType = "arraybuffer";
   state.ws = ws;
 
   ws.onmessage = async (ev) => {
     const m = JSON.parse(ev.data);
-    if (m.type === "ready") { await startAudio(); status(`Listening (${m.engine})… speak now.`); }
-    else if (m.type === "interim") { live.querySelector(".placeholder")?.remove(); interimEl().textContent = m.text; live.scrollTop = live.scrollHeight; }
-    else if (m.type === "final") addFinal(m.text, m.language);
-    else if (m.type === "error") status("⚠️ " + m.message);
+    if (m.type === "ready") {
+      await startAudio();
+      roll.clear();
+      mascot.setState("listening"); // only once the server is ready AND the mic worklet runs
+      status("Listening…");
+    } else if (m.type === "interim") { roll.setInterim(m.text); mascot.onWord(); }
+    else if (m.type === "final") { roll.addFinal(m.text, m.language); mascot.onWord(); }
+    else if (m.type === "error") { mascot.setState("error"); status("⚠️ " + m.message); }
     else if (m.type === "saved") {
-      live.querySelector(".interim")?.remove();
-      status(m.transcript ? `Saved as “${m.transcript.title}”.` : "Nothing was transcribed, so nothing was saved.");
+      if (m.transcript) { mascot.setState("saved"); status(`Saved as “${m.transcript.title}”.`); }
+      else { mascot.setState("idle"); status("Nothing was heard, so nothing was saved."); }
       loadList();
     }
   };
-  ws.onclose = () => { if (state.recording) stopAudio(); setRecording(false); };
-  ws.onerror = () => status("Connection error.");
+  ws.onclose = () => {
+    if (state.recording) { stopAudio(); mascot.setState("idle"); }
+    setRecording(false);
+  };
+  ws.onerror = () => { mascot.setState("error"); status("Connection error."); };
 }
 
 async function startAudio() {
@@ -94,7 +101,7 @@ async function startAudio() {
   const node = new AudioWorkletNode(ctx, "pcm-worklet");
   node.port.onmessage = (e) => {
     if (e.data instanceof ArrayBuffer) { if (state.ws?.readyState === 1) state.ws.send(e.data); }
-    else $("#level").style.width = Math.min(100, e.data.level * 250) + "%";
+    else mascot.setLevel(Math.min(1, e.data.level * 2.5));
   };
   src.connect(node);
   Object.assign(state, { ctx, node });
@@ -106,12 +113,13 @@ function stopAudio() {
   state.ctx?.close();
   state.stream?.getTracks().forEach((t) => t.stop());
   Object.assign(state, { ctx: null, node: null, stream: null });
-  $("#level").style.width = "0";
+  mascot.setLevel(0);
 }
 
 function stop() {
   stopAudio();
   setRecording(false);
+  mascot.setState("processing");
   status("Finishing up…");
   if (state.ws?.readyState === 1) state.ws.send(JSON.stringify({ type: "stop" }));
 }
@@ -119,11 +127,15 @@ function stop() {
 function setRecording(on) {
   state.recording = on;
   const b = $("#record");
-  b.textContent = on ? "■ Stop" : "● Start recording";
-  b.classList.toggle("recording", on);
-  $("#engine").disabled = $("#language").disabled = on;
+  b.disabled = false;
+  b.classList.toggle("is-recording", on);
   clearInterval(state.timer);
-  if (on) { state.started = Date.now(); state.timer = setInterval(() => ($("#timer").textContent = fmtDur(Date.now() - state.started)), 250); }
+  if (on) {
+    state.started = Date.now();
+    const tick = () => (b.textContent = `■ Stop · ${fmtDur(Date.now() - state.started)}`);
+    tick();
+    state.timer = setInterval(tick, 250);
+  } else b.textContent = "● Start";
 }
 
 $("#record").onclick = () => (state.recording ? stop() : start());
@@ -137,12 +149,12 @@ async function loadList() {
   const page = await api(`/api/transcripts?${params}`);
   items = page.items;
   const list = $("#list");
-  list.innerHTML = items.length ? "" : `<li class="empty">No transcripts yet. Record something!</li>`;
+  list.innerHTML = items.length ? "" : `<li class="empty">No transcripts yet. Tap Start and say something!</li>`;
   for (const t of items) {
     const li = $("#itemTpl").content.firstElementChild.cloneNode(true);
     li.dataset.id = t.id;
     li.querySelector(".item-title").innerHTML = esc(t.title) + tag(t.language);
-    li.querySelector(".item-meta").textContent = `${new Date(t.created_at).toLocaleString()} · ${t.source}${t.duration_ms ? " · " + fmtDur(t.duration_ms) : ""} · ${t.engine}`;
+    li.querySelector(".item-meta").textContent = `${new Date(t.created_at).toLocaleString()} · ${t.source}${t.duration_ms ? " · " + fmtDur(t.duration_ms) : ""}`;
     li.querySelector(".item-text").textContent = t.text;
     li.querySelector('[data-act="export"]').href = `/api/transcripts/${t.id}/export.txt`;
     list.appendChild(li);
@@ -157,6 +169,11 @@ $("#list").onclick = async (e) => {
   if (!btn) return;
   const id = Number(btn.closest(".item").dataset.id);
   const t = items.find((x) => x.id === id);
+  if (btn.dataset.act === "show") {
+    if (state.recording) return;
+    roll.load(await api(`/api/transcripts/${id}`));
+    window.scrollTo({ top: 0, behavior: "smooth" });
+  }
   if (btn.dataset.act === "speak") speak(t.text);
   if (btn.dataset.act === "edit") openEditor(id);
   if (btn.dataset.act === "delete" && confirm(`Delete “${t.title}”?`)) { await api(`/api/transcripts/${id}`, { method: "DELETE" }); loadList(); }
@@ -164,14 +181,10 @@ $("#list").onclick = async (e) => {
 
 async function openEditor(id) {
   state.editingId = id;
-  const t = id ? await api(`/api/transcripts/${id}`) : { title: "", text: "", segments: [] };
+  const t = id ? await api(`/api/transcripts/${id}`) : { title: "", text: "" };
   $("#editorHeading").textContent = id ? "Edit transcript" : "New transcript";
   $("#edTitle").value = t.title;
-  $("#edTitle").required = !!id;
   $("#edText").value = t.text;
-  $("#edSegments").innerHTML = t.segments.length
-    ? "<b>Recorded segments</b>" + t.segments.map((s) => `<div>${fmtDur(s.offset_ms)} ${esc(s.text)}${tag(s.language)}</div>`).join("")
-    : "";
   $("#editor").showModal();
 }
 
@@ -193,6 +206,13 @@ $("#langFilter").onchange = () => { state.offset = 0; loadList(); };
 $("#prev").onclick = () => { state.offset = Math.max(0, state.offset - PAGE); loadList(); };
 $("#next").onclick = () => { state.offset += PAGE; loadList(); };
 
-speechSynthesis?.getVoices();
-loadEngines();
+// Gemini is the only engine in the UI; fail loudly if the server has no key.
+api("/api/engines").then((engines) => {
+  if (!engines.find((e) => e.name === ENGINE && e.available)) {
+    $("#record").disabled = true;
+    status("Gemini is not configured on the server.");
+  }
+});
+window.speechSynthesis?.getVoices();
+window.addEventListener("beforeunload", () => { mascot.destroy(); roll.destroy(); });
 loadList();
