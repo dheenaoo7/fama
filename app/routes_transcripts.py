@@ -87,6 +87,9 @@ def delete_transcript(transcript_id: int, db: Session = Depends(get_db)):
 def export_transcript(transcript_id: int, db: Session = Depends(get_db)):
     t = _get(db, transcript_id)
     body = f"{t.title}\n{t.created_at:%Y-%m-%d %H:%M} UTC | {t.language} | {t.engine}\n\n{t.text}\n"
+    if any(s.speaker == "bolt" for s in t.segments):
+        convo = "\n".join(f"{'Bolt' if s.speaker == 'bolt' else 'You'}: {s.text}" for s in t.segments)
+        body += f"\n--- Conversation ---\n{convo}\n"
     return Response(
         content=body,
         media_type="text/plain; charset=utf-8",

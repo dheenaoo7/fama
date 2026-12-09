@@ -18,7 +18,31 @@ const ECHO_PREFIX = {
   hi: ['ठीक है। आपने कहा, ', 'समझ गया। ', 'अच्छा, '],
 };
 
+// Call mode: short lines that cover the gap while the LLM writes the real reply.
+const FILLERS = {
+  en: ['Mm-hmm…', 'Okay, let me think…', 'Hmm, good question…', 'Right, one sec…', 'Got it…', 'Ah, okay…'],
+  hi: ['हम्म…', 'अच्छा, एक सेकंड…', 'ठीक है, सोचता हूँ…', 'हाँ, बताता हूँ…', 'अच्छा अच्छा…'],
+};
+const ECHO_SUFFIX = { en: ['… hmm.', '… let me see.', '… okay.'], hi: ['… हम्म।', '… अच्छा।', '… ठीक है।'] };
+const WAIT = {
+  en: ['Still thinking, almost there…', 'Bear with me a second…', 'Just a moment more…'],
+  hi: ['बस एक पल और…', 'सोच रहा हूँ, बस थोड़ा सा…'],
+};
+
 const pick = (arr) => arr[Math.floor(Math.random() * arr.length)];
+let lastLine = '';
+const fresh = (arr) => {
+  const options = arr.filter((l) => l !== lastLine);
+  lastLine = pick(options.length ? options : arr);
+  return lastLine;
+};
+
+/** The last few words of what the user said, as a natural "repeat-back". */
+export function echoOf(text, maxWords = 4) {
+  const words = text.replace(/[?!.,;:।]+/g, ' ').trim().split(/\s+/).filter(Boolean);
+  if (words.length < 3) return '';
+  return words.slice(-maxWords).join(' ');
+}
 
 /** A short quote of what the user said: the whole thing if short, else its opening words. */
 export function snippet(text, maxWords = 9) {
@@ -99,6 +123,18 @@ export function createVoice({ mascot, say, isRecording }) {
   }
 
   return {
+    /** A quick acknowledgement right after the user finishes a sentence. */
+    fillerLine(text, lang) {
+      const l = langOf(text, lang);
+      const echo = echoOf(text);
+      if (echo && Math.random() < 0.35) return (lastLine = echo + pick(ECHO_SUFFIX[l]));
+      return fresh(FILLERS[l]);
+    },
+    /** Said if the real reply is taking unusually long. */
+    waitLine(lang) {
+      return fresh(WAIT[langOf('', lang)]);
+    },
+    savedChime: () => sounds.saved(),
     get muted() { return muted; },
     setMuted(v) {
       muted = !!v;

@@ -9,6 +9,7 @@ class SegmentOut(BaseModel):
     text: str
     language: str
     offset_ms: int
+    speaker: str = "user"
 
 
 class TranscriptCreate(BaseModel):

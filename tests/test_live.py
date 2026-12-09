@@ -7,7 +7,7 @@ def _pcm(ms=100):
 
 def test_live_session_streams_and_saves(client):
     with client.websocket_connect("/ws/transcribe?engine=fake") as ws:
-        assert ws.receive_json() == {"type": "ready", "engine": "fake"}
+        assert ws.receive_json() == {"type": "ready", "engine": "fake", "mode": "dictate"}
         ws.send_bytes(_pcm())
         ws.send_bytes(_pcm())
         msgs = []

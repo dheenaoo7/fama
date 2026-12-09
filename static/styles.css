@@ -621,3 +621,15 @@ dialog .primary { background: var(--accent); border-color: var(--accent); color:
 .controls { display: flex; align-items: center; gap: 8px; }
 .icon-btn { width: 40px; height: 40px; border: none; border-radius: 999px; background: transparent; font-size: 18px; cursor: pointer; opacity: .65; transition: opacity 150ms, background 150ms; }
 .icon-btn:hover { opacity: 1; background: rgba(255,255,255,.06); }
+
+/* ---------- call / dictate toggle ---------- */
+.mode-toggle { display: inline-flex; gap: 2px; padding: 3px; border-radius: 999px; background: rgba(255,255,255,.04); }
+.mode-toggle button { border: none; background: transparent; color: var(--text-muted); font: inherit; font-size: 12.5px; padding: 5px 12px; border-radius: 999px; cursor: pointer; }
+.mode-toggle button[aria-pressed="true"] { background: rgba(79,140,255,.22); color: var(--text-primary); }
+.mode-toggle button:disabled { opacity: .35; cursor: not-allowed; }
+.mode-toggle.is-locked { opacity: .5; pointer-events: none; }
+
+/* Bolt's lines in the roll */
+.roll-line[data-speaker="bolt"] .roll-text { color: #a9c8ff; }
+.roll-line[data-speaker="bolt"] .roll-lang-pill { background: rgba(79,140,255,.28); color: #dbe7ff; border-color: rgba(79,140,255,.45); }
+.mascot-mount.is-talking { cursor: pointer; }

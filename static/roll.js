@@ -37,6 +37,7 @@ function normalizeTranscriptLines(transcript) {
         return {
           text: String(item.text || '').trim(),
           lang: item.language || item.lang || transcript.language || transcript.lang || 'en',
+          speaker: item.speaker || 'user',
         };
       })
       .filter((item) => item.text.length > 0);
@@ -161,9 +162,10 @@ export function createRoll(container) {
     updateLiveChip();
   }
 
-  function createLineElement(text, lang, isInterim) {
+  function createLineElement(text, lang, isInterim, speaker = 'user') {
     const row = document.createElement('div');
     row.className = `roll-line ${isInterim ? 'is-interim' : 'is-final'} is-entering`;
+    row.dataset.speaker = speaker;
 
     const pill = document.createElement('span');
     pill.className = 'roll-lang-pill';
@@ -174,7 +176,7 @@ export function createRoll(container) {
     } else {
       const meta = normalizeLang(lang);
       pill.dataset.lang = meta.key;
-      pill.textContent = meta.label;
+      pill.textContent = speaker === 'bolt' ? `Bolt · ${meta.label}` : meta.label;
     }
 
     const textSpan = document.createElement('p');
@@ -305,7 +307,7 @@ export function createRoll(container) {
     interimEl = null;
 
     for (const item of liveLines) {
-      const row = createLineElement(item.text, item.lang, false);
+      const row = createLineElement(item.text, item.lang, false, item.speaker);
       row.classList.remove('is-entering');
       list.appendChild(row);
     }
@@ -388,17 +390,17 @@ export function createRoll(container) {
     }
   }
 
-  function addFinal(text, lang) {
+  function addFinal(text, lang, speaker = 'user') {
     const clean = typeof text === 'string' ? text.trim() : '';
     if (!clean) return;
 
     const meta = normalizeLang(lang);
-    liveLines.push({ text: clean, lang: meta.key });
+    liveLines.push({ text: clean, lang: meta.key, speaker });
     liveInterimText = '';
 
     // Visually hidden aria-live mirror receives final lines only
     const srLine = document.createElement('p');
-    srLine.textContent = `${meta.label}: ${clean}`;
+    srLine.textContent = `${speaker === 'bolt' ? 'Bolt' : 'You'}: ${clean}`;
     srMirror.appendChild(srLine);
     while (srMirror.children.length > 25) {
       srMirror.firstElementChild.remove();
@@ -407,7 +409,7 @@ export function createRoll(container) {
     if (mode !== 'live') return;
 
     let targetRow;
-    if (interimEl) {
+    if (interimEl && speaker === 'user') {
       // Replace interim line IN PLACE without layout jump
       targetRow = interimEl;
       interimEl = null;
@@ -431,7 +433,8 @@ export function createRoll(container) {
         scheduleEffects();
       }
     } else {
-      targetRow = createLineElement(clean, meta.key, false);
+      targetRow = createLineElement(clean, meta.key, false, speaker);
+      if (interimEl) list.appendChild(interimEl); // keep the live line last
       list.appendChild(targetRow);
       updateEmptyVisibility();
       updateLiveChip();
@@ -457,7 +460,7 @@ export function createRoll(container) {
 
     list.innerHTML = '';
     for (const item of lines) {
-      const row = createLineElement(item.text, item.lang, false);
+      const row = createLineElement(item.text, item.lang, false, item.speaker);
       row.classList.remove('is-entering');
       list.appendChild(row);
     }

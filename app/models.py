@@ -42,5 +42,6 @@ class Segment(Base):
     text: Mapped[str] = mapped_column(Text)
     language: Mapped[str] = mapped_column(String(16), default="unknown")
     offset_ms: Mapped[int] = mapped_column(Integer, default=0)
+    speaker: Mapped[str] = mapped_column(String(8), default="user", server_default="user")  # user | bolt
 
     transcript: Mapped[Transcript] = relationship(back_populates="segments")
