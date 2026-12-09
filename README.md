@@ -145,6 +145,8 @@ Open https://dashboard.render.com/blueprint/new?repo=https://github.com/dheenaoo
 paste `GEMINI_API_KEY` when asked, and apply. The free service sleeps after 15 minutes
 idle, so the first visit takes about 30 s to wake up.
 
+**Live:** https://bolt-stt.onrender.com
+
 ## AI tools used
 
 - **Claude** (through the Hermes agent): implementation, tests and debugging.
