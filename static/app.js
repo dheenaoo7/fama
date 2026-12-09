@@ -1,5 +1,6 @@
 import { createMascot } from "/static/mascot.js";
 import { createRoll } from "/static/roll.js";
+import { createVoice } from "/static/voice.js";
 
 const $ = (s) => document.querySelector(s);
 const PAGE = 10;
@@ -29,10 +30,10 @@ function cancelSpeech() {
   speechSynthesis.cancel();
   if (was && !state.recording) mascot.setState("idle");
 }
-function speak(text) {
+function speak(text, { queue = false } = {}) {
   if (!("speechSynthesis" in window)) return alert("Text-to-speech is not supported in this browser.");
   if (state.recording) return;
-  cancelSpeech();
+  if (!queue) cancelSpeech();
   // Split by script so Hindi is read by a Hindi voice and English by an English one.
   const parts = (text.match(/[\u0900-\u097F][\u0900-\u097F\s,.!?।]*|[^\u0900-\u097F]+/g) || [text]).filter((p) => p.trim());
   const voices = speechSynthesis.getVoices();
@@ -42,6 +43,8 @@ function speak(text) {
     const hindi = /[\u0900-\u097F]/.test(p);
     u.lang = hindi ? "hi-IN" : "en-IN";
     u.voice = (hindi ? pick("hi") : pick("en-IN") || pick("en")) || null;
+    u.pitch = 1.25; // a little brighter: Bolt is a small robot
+    u.rate = 1.04;
     pendingUtterances += 1;
     u.onstart = () => mascot.setState("speaking");
     u.onboundary = () => mascot.onWord();
@@ -55,9 +58,21 @@ function speak(text) {
   }
 }
 
+const voice = createVoice({ mascot, say: speak, isRecording: () => state.recording });
+let lastLang = null;
+
+function renderMute() {
+  $("#mute").textContent = voice.muted ? "🔇" : "🔊";
+  $("#mute").title = voice.muted ? "Robot sounds off" : "Robot sounds on";
+}
+$("#mute").onclick = () => { voice.setMuted(!voice.muted); renderMute(); };
+renderMute();
+
 // ---------- live recording ----------
 async function start() {
   cancelSpeech();
+  voice.unlock();
+  lastLang = null;
   try {
     state.stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true } });
   } catch {
@@ -77,12 +92,22 @@ async function start() {
       await startAudio();
       roll.clear();
       mascot.setState("listening"); // only once the server is ready AND the mic worklet runs
+      voice.ready();
       status("Listening…");
     } else if (m.type === "interim") { roll.setInterim(m.text); mascot.onWord(); }
-    else if (m.type === "final") { roll.addFinal(m.text, m.language); mascot.onWord(); }
-    else if (m.type === "error") { mascot.setState("error"); status("⚠️ " + m.message); }
+    else if (m.type === "final") {
+      roll.addFinal(m.text, m.language);
+      mascot.onWord();
+      lastLang = m.language;
+      voice.backchannel(); // soft non-verbal "mm-hmm" when the speaker pauses
+    }
+    else if (m.type === "error") { mascot.setState("error"); voice.error(); status("⚠️ " + m.message); }
     else if (m.type === "saved") {
-      if (m.transcript) { mascot.setState("saved"); status(`Saved as “${m.transcript.title}”.`); }
+      if (m.transcript) {
+        mascot.setState("saved");
+        voice.saved(m.transcript);
+        status(`Saved as “${m.transcript.title}”.`);
+      }
       else { mascot.setState("idle"); status("Nothing was heard, so nothing was saved."); }
       loadList();
     }
@@ -120,6 +145,7 @@ function stop() {
   stopAudio();
   setRecording(false);
   mascot.setState("processing");
+  voice.thinking(lastLang);
   status("Finishing up…");
   if (state.ws?.readyState === 1) state.ws.send(JSON.stringify({ type: "stop" }));
 }
@@ -214,5 +240,7 @@ api("/api/engines").then((engines) => {
   }
 });
 window.speechSynthesis?.getVoices();
+// ?debug=1 exposes the widgets for manual/automated checks.
+if (new URLSearchParams(location.search).has("debug")) window.bolt = { mascot, roll, voice };
 window.addEventListener("beforeunload", () => { mascot.destroy(); roll.destroy(); });
 loadList();

@@ -617,3 +617,7 @@ dialog .primary { background: var(--accent); border-color: var(--accent); color:
 @media (prefers-reduced-motion: reduce) {
   .mascot-mount, .roll-mount { animation: none; }
 }
+
+.controls { display: flex; align-items: center; gap: 8px; }
+.icon-btn { width: 40px; height: 40px; border: none; border-radius: 999px; background: transparent; font-size: 18px; cursor: pointer; opacity: .65; transition: opacity 150ms, background 150ms; }
+.icon-btn:hover { opacity: 1; background: rgba(255,255,255,.06); }

@@ -1,965 +1,814 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+
+/*
+ * Bolt: an original, toy-like 3D robot mascot built from primitives.
+ *
+ * Everything it does is driven by real app events:
+ *   setState('idle' | 'listening' | 'processing' | 'speaking' | 'saved' | 'error')
+ *   setLevel(0..1)   real mic level (listening)
+ *   onWord()         a real transcript word (listening) or TTS word boundary (speaking)
+ *   murmur(seconds)  mouth moves for a short non-verbal sound (e.g. an "mm-hmm" hum)
+ *
+ * Arms use a tiny 2-bone IK so the hands can reach real targets (the ears, the head,
+ * a cheer pose) instead of rotating stiffly.
+ */
 
 const CANVAS_SIZE = 340;
-const BLEND_DURATION = 0.275; // 275 ms pose blend (250–300 ms)
 const INACTIVITY_RESET_MS = 3000;
 const SILENCE_THRESHOLD = 0.05;
 const SILENCE_TIMEOUT = 1.0;
 
-// Camera defaults: at fov=34° and r=4.2, visible height ≈ 2.57 units (1 px ≈ 0.0099 units).
-// Keeping max vertical motion ≤ 0.038 units guarantees ≤ 4 px translation.
-const DEFAULT_RADIUS = 4.2;
-const DEFAULT_PHI = THREE.MathUtils.degToRad(84);
+const DEFAULT_RADIUS = 4.4;
+const DEFAULT_PHI = THREE.MathUtils.degToRad(82);
 const DEFAULT_THETA = 0;
-const TARGET_Y = 0.06;
+const TARGET_Y = 0.16;
+
+const DEG = THREE.MathUtils.degToRad;
 
 const COLORS = {
-  body: 0xedf1f7,
+  shell: 0xe9edf3,
   accent: 0x4f8cff,
-  darkVisor: 0x0b101b,
-  bezel: 0x263147,
-  joint: 0x9aa7bd,
+  visor: 0x04070d,
+  metal: 0x8e98a9,
+  darkMetal: 0x3a4456,
+  seam: 0x9aa3b2,
   irisIdle: new THREE.Color(0x4f8cff),
-  irisListen: new THREE.Color(0x70b2ff),
-  irisProcess: new THREE.Color(0x669dff),
+  irisListen: new THREE.Color(0x6fc3ff),
+  irisProcess: new THREE.Color(0x8aa8ff),
   irisSpeak: new THREE.Color(0x5fa4ff),
   irisSaved: new THREE.Color(0x5eead4),
   irisError: new THREE.Color(0xffb020),
 };
 
-const VALID_STATES = new Set([
-  'idle',
-  'listening',
-  'processing',
-  'speaking',
-  'saved',
-  'error',
-]);
+const VALID_STATES = new Set(['idle', 'listening', 'processing', 'speaking', 'saved', 'error']);
 
-function getBasePose(state) {
+// Shoulder pivots and bone lengths (robot-root space).
+const SHOULDER = { x: 0.47, y: 0.13, z: 0.02 };
+const UPPER_LEN = 0.27;
+const FORE_LEN = 0.25;
+const REST_HAND = { x: 0.53, y: -0.36 };
+
+function basePose(state) {
+  const p = {
+    headPitch: 0, headYaw: 0, headRoll: 0, antennaTilt: 0,
+    eyeScale: 1, eyeLookY: 0, eyeLookX: 0,
+    irisGlow: 0.35, antennaGlow: 0.2, stripeSweep: 0, earGlow: 0.1,
+    irisColor: COLORS.irisIdle,
+  };
   switch (state) {
     case 'listening':
-      return {
-        headPitch: THREE.MathUtils.degToRad(5), // lean slightly forward (≤6°)
-        headYaw: 0,
-        headRoll: 0,
-        antennaTilt: THREE.MathUtils.degToRad(6), // tilt toward viewer (≤6°)
-        eyeScale: 1.12, // slightly wider
-        eyeLookY: 0,
-        irisGlow: 0.45,
-        antennaGlow: 0.4,
-        stripeSweep: 0,
-        irisColor: COLORS.irisListen,
-      };
+      return { ...p, headPitch: DEG(7), antennaTilt: DEG(12), eyeScale: 1.16, irisGlow: 0.5, antennaGlow: 0.45, earGlow: 0.65, irisColor: COLORS.irisListen };
     case 'processing':
-      return {
-        headPitch: THREE.MathUtils.degToRad(-3.5),
-        headYaw: 0,
-        headRoll: 0,
-        antennaTilt: 0,
-        eyeScale: 1.0,
-        eyeLookY: 0.015, // eyes glance up
-        irisGlow: 0.5,
-        antennaGlow: 0.35,
-        stripeSweep: 1,
-        irisColor: COLORS.irisProcess,
-      };
+      return { ...p, headPitch: DEG(-6), headRoll: DEG(-7), eyeLookY: 0.022, eyeLookX: -0.012, irisGlow: 0.5, antennaGlow: 0.5, stripeSweep: 1, irisColor: COLORS.irisProcess };
     case 'speaking':
-      return {
-        headPitch: 0,
-        headYaw: 0,
-        headRoll: 0,
-        antennaTilt: 0,
-        eyeScale: 1.0,
-        eyeLookY: 0,
-        irisGlow: 0.55,
-        antennaGlow: 0.25,
-        stripeSweep: 0,
-        irisColor: COLORS.irisSpeak,
-      };
+      return { ...p, headPitch: DEG(-2), eyeScale: 1.05, irisGlow: 0.6, antennaGlow: 0.3, irisColor: COLORS.irisSpeak };
     case 'saved':
-      return {
-        headPitch: THREE.MathUtils.degToRad(-2.5),
-        headYaw: 0,
-        headRoll: 0,
-        antennaTilt: THREE.MathUtils.degToRad(-3),
-        eyeScale: 1.08,
-        eyeLookY: 0.005,
-        irisGlow: 0.85,
-        antennaGlow: 0.75,
-        stripeSweep: 0,
-        irisColor: COLORS.irisSaved,
-      };
+      return { ...p, headPitch: DEG(-8), antennaTilt: DEG(-6), eyeScale: 1.1, eyeLookY: 0.008, irisGlow: 0.9, antennaGlow: 0.85, irisColor: COLORS.irisSaved };
     case 'error':
-      return {
-        headPitch: THREE.MathUtils.degToRad(2),
-        headYaw: 0,
-        headRoll: 0,
-        antennaTilt: THREE.MathUtils.degToRad(-4),
-        eyeScale: 0.94,
-        eyeLookY: 0,
-        irisGlow: 0.9,
-        antennaGlow: 0.6,
-        stripeSweep: 0,
-        irisColor: COLORS.irisError,
-      };
-    case 'idle':
+      return { ...p, headPitch: DEG(5), antennaTilt: DEG(-10), eyeScale: 0.9, irisGlow: 0.9, antennaGlow: 0.6, irisColor: COLORS.irisError };
     default:
-      return {
-        headPitch: 0,
-        headYaw: 0,
-        headRoll: 0,
-        antennaTilt: 0,
-        eyeScale: 1.0,
-        eyeLookY: 0,
-        irisGlow: 0.35,
-        antennaGlow: 0.18,
-        stripeSweep: 0,
-        irisColor: COLORS.irisIdle,
-      };
+      return p;
   }
 }
 
-function clonePose(pose) {
-  return {
-    ...pose,
-    irisColor: pose.irisColor.clone(),
-  };
+const lerp = THREE.MathUtils.lerp;
+const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+const damp = (rate, dt) => 1 - Math.exp(-rate * dt);
+
+/** Planar 2-bone IK. Angles follow Object3D.rotation.z with the bone at rest pointing down (-y). */
+function solveArm(sx, sy, tx, ty, outward) {
+  let dx = tx - sx;
+  let dy = ty - sy;
+  let d = Math.hypot(dx, dy) || 1e-4;
+  const maxD = UPPER_LEN + FORE_LEN - 1e-3;
+  const minD = Math.abs(UPPER_LEN - FORE_LEN) + 0.02;
+  const k = clamp(d, minD, maxD) / d;
+  dx *= k; dy *= k; d *= k;
+  const phi = Math.atan2(dx, -dy);
+  const a = Math.acos(clamp((UPPER_LEN ** 2 + d * d - FORE_LEN ** 2) / (2 * UPPER_LEN * d), -1, 1));
+  let best = null;
+  for (const s of [1, -1]) {
+    const t1 = phi + s * a;
+    const ex = UPPER_LEN * Math.sin(t1);
+    if (!best || ex * outward > best.ex * outward) best = { t1, ex, ey: -UPPER_LEN * Math.cos(t1) };
+  }
+  const t2 = Math.atan2(dx - best.ex, -(dy - best.ey));
+  return [best.t1, t2 - best.t1, t2];
 }
 
-function smoothstep(t) {
-  const c = Math.max(0, Math.min(1, t));
-  return c * c * (3 - 2 * c);
-}
-
-function createChestStripeMaterial() {
+function stripeMaterial() {
   return new THREE.ShaderMaterial({
-    transparent: false,
     uniforms: {
       uBaseColor: { value: new THREE.Color(COLORS.accent) },
       uBaseGlow: { value: 0.45 },
-      uSweepActive: { value: 0.0 },
-      uSweepPos: { value: 0.0 },
-      uSpeakPulse: { value: 0.0 },
+      uSweepActive: { value: 0 },
+      uSweepPos: { value: 0 },
+      uSpeakPulse: { value: 0 },
     },
-    vertexShader: `
-      varying vec2 vUv;
-      void main() {
-        vUv = uv;
-        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
-      }
-    `,
+    vertexShader: `varying vec2 vUv; void main(){ vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.0); }`,
     fragmentShader: `
-      uniform vec3 uBaseColor;
-      uniform float uBaseGlow;
-      uniform float uSweepActive;
-      uniform float uSweepPos;
-      uniform float uSpeakPulse;
-      varying vec2 vUv;
-
-      void main() {
-        // Subtle matte depth on top/bottom edges
-        float edgeShade = 0.88 + 0.12 * (1.0 - abs(vUv.y - 0.5) * 2.0);
-        vec3 col = uBaseColor * (0.55 + uBaseGlow * 0.45) * edgeShade;
-
-        // Single slow light sweep along chest stripe during processing
-        float dist = abs(vUv.x - uSweepPos);
-        float sweep = exp(-pow(dist / 0.11, 2.0)) * uSweepActive;
-        col += vec3(0.75, 0.9, 1.0) * sweep * 0.95;
-
-        // Brief brightening on real speech synthesis word boundary
-        col += vec3(0.55, 0.78, 1.0) * uSpeakPulse * 0.85;
-
+      uniform vec3 uBaseColor; uniform float uBaseGlow, uSweepActive, uSweepPos, uSpeakPulse; varying vec2 vUv;
+      void main(){
+        float edge = 0.85 + 0.15 * (1.0 - abs(vUv.y - 0.5) * 2.0);
+        vec3 col = uBaseColor * (0.5 + uBaseGlow * 0.6) * edge;
+        float sweep = exp(-pow(abs(vUv.x - uSweepPos) / 0.11, 2.0)) * uSweepActive;
+        col += vec3(0.75, 0.9, 1.0) * sweep;
+        col += vec3(0.55, 0.78, 1.0) * uSpeakPulse * 0.9;
         gl_FragColor = vec4(col, 1.0);
-      }
-    `,
+      }`,
   });
 }
 
-function createGroundShadowMaterial() {
+function groundMaterial() {
   return new THREE.ShaderMaterial({
     transparent: true,
     depthWrite: false,
-    uniforms: {
-      uColor: { value: new THREE.Color(COLORS.accent) },
-      uOpacity: { value: 0.42 },
-    },
-    vertexShader: `
-      varying vec2 vUv;
-      void main() {
-        vUv = uv;
-        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
-      }
-    `,
+    uniforms: { uColor: { value: new THREE.Color(COLORS.accent) }, uOpacity: { value: 0.45 } },
+    vertexShader: `varying vec2 vUv; void main(){ vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.0); }`,
     fragmentShader: `
-      uniform vec3 uColor;
-      uniform float uOpacity;
-      varying vec2 vUv;
-
-      void main() {
+      uniform vec3 uColor; uniform float uOpacity; varying vec2 vUv;
+      void main(){
         float d = distance(vUv, vec2(0.5)) * 2.0;
-        float core = exp(-d * d * 3.8);
-        float halo = smoothstep(1.0, 0.15, d) * 0.45;
-        float alpha = clamp((core * 0.75 + halo) * uOpacity, 0.0, 1.0);
-        vec3 darkCenter = mix(uColor, vec3(0.03, 0.05, 0.1), smoothstep(0.65, 0.0, d) * 0.45);
-        gl_FragColor = vec4(darkCenter, alpha);
-      }
-    `,
+        float contact = exp(-d * d * 9.0);            // tight dark contact shadow
+        float glow = exp(-d * d * 3.0) * 0.55;        // soft coloured hover glow
+        vec3 col = mix(uColor, vec3(0.0), contact * 0.85);
+        gl_FragColor = vec4(col, clamp((contact * 0.9 + glow) * uOpacity, 0.0, 1.0));
+      }`,
   });
 }
 
-/**
- * Creates the Bolt 3D mascot inside `container`.
- * @param {HTMLElement} container
- * @returns {{ setState: (name: string) => void, setLevel: (level: number) => void, onWord: () => void, resetView: () => void, destroy: () => void }}
- */
 export function createMascot(container) {
-  if (!container) {
-    throw new Error('createMascot requires a valid DOM container');
-  }
-
+  if (!container) throw new Error('createMascot requires a valid DOM container');
   let disposed = false;
 
-  // Motion preference tracking
   const motionQuery = window.matchMedia('(prefers-reduced-motion: reduce)');
   let reducedMotion = motionQuery.matches;
-  const onMotionChange = (e) => {
-    reducedMotion = e.matches;
-  };
+  const onMotionChange = (e) => { reducedMotion = e.matches; };
   motionQuery.addEventListener('change', onMotionChange);
 
-  // Renderer (transparent, 260×260, DPR capped at 2)
-  const renderer = new THREE.WebGLRenderer({
-    antialias: true,
-    alpha: true,
-    powerPreference: 'high-performance',
-  });
-  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+  // ---------- renderer / scene ----------
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, powerPreference: 'high-performance' });
+  renderer.setPixelRatio(dpr);
   renderer.setSize(CANVAS_SIZE, CANVAS_SIZE, false);
   renderer.setClearColor(0x000000, 0);
   renderer.outputColorSpace = THREE.SRGBColorSpace;
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
-  renderer.toneMappingExposure = 1.04;
+  renderer.toneMappingExposure = 1.0;
 
   const canvas = renderer.domElement;
   canvas.className = 'mascot-canvas';
-  canvas.width = CANVAS_SIZE * Math.min(window.devicePixelRatio || 1, 2);
-  canvas.height = CANVAS_SIZE * Math.min(window.devicePixelRatio || 1, 2);
   canvas.setAttribute('role', 'img');
-  canvas.setAttribute('aria-label', 'Bolt, interactive 3D speech assistant mascot');
+  canvas.setAttribute('aria-label', 'Bolt, interactive 3D speech assistant mascot. Drag to rotate.');
   container.appendChild(canvas);
 
-  // Instant reset chip ("↺")
   const resetChip = document.createElement('button');
   resetChip.type = 'button';
   resetChip.className = 'mascot-reset-chip';
   resetChip.textContent = '↺';
-  resetChip.title = 'Reset mascot view';
+  resetChip.title = 'Reset view';
   resetChip.setAttribute('aria-label', 'Reset mascot view');
   container.appendChild(resetChip);
 
-  // Scene & Camera
   const scene = new THREE.Scene();
-  const camera = new THREE.PerspectiveCamera(34, 1, 0.1, 25);
+  // Image-based lighting gives the shell and metal believable reflections.
+  const pmrem = new THREE.PMREMGenerator(renderer);
+  const envTex = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+  scene.environment = envTex;
 
-  const defaultSpherical = new THREE.Spherical(
-    DEFAULT_RADIUS,
-    DEFAULT_PHI,
-    DEFAULT_THETA
-  );
+  const camera = new THREE.PerspectiveCamera(34, 1, 0.1, 25);
   const defaultCamPos = new THREE.Vector3()
-    .setFromSpherical(defaultSpherical)
+    .setFromSpherical(new THREE.Spherical(DEFAULT_RADIUS, DEFAULT_PHI, DEFAULT_THETA))
     .add(new THREE.Vector3(0, TARGET_Y, 0));
   camera.position.copy(defaultCamPos);
 
-  // OrbitControls (drag-to-rotate, clamped polar angle 60°–100°, damping on)
   const controls = new OrbitControls(camera, canvas);
   controls.target.set(0, TARGET_Y, 0);
   controls.enableZoom = false;
   controls.enablePan = false;
   controls.enableDamping = true;
   controls.dampingFactor = 0.08;
-  controls.minPolarAngle = THREE.MathUtils.degToRad(60);
-  controls.maxPolarAngle = THREE.MathUtils.degToRad(100);
+  controls.minPolarAngle = DEG(60);
+  controls.maxPolarAngle = DEG(100);
   controls.rotateSpeed = 0.72;
   controls.update();
 
-  // Studio lights
-  const hemiLight = new THREE.HemisphereLight(0xe4eeff, 0x182235, 1.35);
-  scene.add(hemiLight);
+  scene.add(new THREE.HemisphereLight(0xdfe9ff, 0x141b2a, 0.55));
+  const key = new THREE.DirectionalLight(0xffffff, 1.6);
+  key.position.set(2.2, 3.4, 3.0);
+  scene.add(key);
+  const rim = new THREE.DirectionalLight(COLORS.accent, 1.4);
+  rim.position.set(-2.8, 1.6, -2.4);
+  scene.add(rim);
+  const fill = new THREE.DirectionalLight(0xbfd4ff, 0.35);
+  fill.position.set(-2.5, 0.5, 2.5);
+  scene.add(fill);
 
-  const keyLight = new THREE.DirectionalLight(0xffffff, 1.55);
-  keyLight.position.set(2.4, 3.6, 3.2);
-  scene.add(keyLight);
-
-  const rimLight = new THREE.DirectionalLight(COLORS.accent, 0.9);
-  rimLight.position.set(-2.6, 1.4, -2.5);
-  scene.add(rimLight);
-
-  // Shared materials
-  const bodyMat = new THREE.MeshStandardMaterial({
-    color: COLORS.body,
-    roughness: 0.72,
-    metalness: 0.06,
+  // ---------- materials ----------
+  const shellMat = new THREE.MeshPhysicalMaterial({
+    color: COLORS.shell, roughness: 0.34, metalness: 0.0, clearcoat: 0.8, clearcoatRoughness: 0.22, envMapIntensity: 0.9,
   });
-
-  const jointMat = new THREE.MeshStandardMaterial({
-    color: COLORS.joint,
-    roughness: 0.52,
-    metalness: 0.22,
+  const metalMat = new THREE.MeshStandardMaterial({ color: COLORS.metal, roughness: 0.3, metalness: 0.92, envMapIntensity: 1.1 });
+  const darkMetalMat = new THREE.MeshStandardMaterial({ color: COLORS.darkMetal, roughness: 0.42, metalness: 0.75 });
+  const seamMat = new THREE.MeshStandardMaterial({ color: COLORS.seam, roughness: 0.6, metalness: 0.2 });
+  const visorMat = new THREE.MeshPhysicalMaterial({
+    color: COLORS.visor, roughness: 0.06, metalness: 0.3, clearcoat: 1, clearcoatRoughness: 0.04, envMapIntensity: 1.4,
   });
-
-  const bezelMat = new THREE.MeshStandardMaterial({
-    color: COLORS.bezel,
-    roughness: 0.35,
-    metalness: 0.35,
-  });
-
-  const visorMat = new THREE.MeshStandardMaterial({
-    color: COLORS.darkVisor,
-    roughness: 0.22,
-    metalness: 0.18,
-  });
-
-  const irisMat = new THREE.MeshBasicMaterial({
-    color: COLORS.irisIdle.clone(),
-  });
-
-  const pupilMat = new THREE.MeshBasicMaterial({
-    color: 0x050811,
-  });
-
-  const hoverRingMat = new THREE.MeshStandardMaterial({
-    color: 0x2a3650,
-    roughness: 0.38,
-    metalness: 0.45,
-  });
-
-  const hoverGlowMat = new THREE.MeshBasicMaterial({
-    color: COLORS.accent,
-    transparent: true,
-    opacity: 0.78,
-  });
-
+  const irisMat = new THREE.MeshBasicMaterial({ color: COLORS.irisIdle.clone(), toneMapped: false });
+  const pupilMat = new THREE.MeshBasicMaterial({ color: 0x02040a });
+  const glintMat = new THREE.MeshBasicMaterial({ color: 0xffffff, toneMapped: false });
+  const glowMat = new THREE.MeshBasicMaterial({ color: COLORS.accent, transparent: true, opacity: 0.8, toneMapped: false });
+  const earGlowMat = new THREE.MeshBasicMaterial({ color: COLORS.accent, transparent: true, opacity: 0.3, toneMapped: false });
+  const mouthMat = new THREE.MeshBasicMaterial({ color: COLORS.accent, toneMapped: false });
   const antennaTipMat = new THREE.MeshStandardMaterial({
-    color: COLORS.accent,
-    emissive: new THREE.Color(COLORS.accent),
-    emissiveIntensity: 0.3,
-    roughness: 0.25,
-    metalness: 0.1,
+    color: COLORS.accent, emissive: new THREE.Color(COLORS.accent), emissiveIntensity: 0.4, roughness: 0.2, metalness: 0.1,
+  });
+  const stripeMat = stripeMaterial();
+  const groundMat = groundMaterial();
+
+  // ---------- model ----------
+  const ground = new THREE.Mesh(new THREE.CircleGeometry(0.75, 48), groundMat);
+  ground.rotation.x = -Math.PI / 2;
+  ground.position.set(0, -0.86, 0);
+  scene.add(ground);
+
+  const root = new THREE.Group();
+  scene.add(root);
+
+  // Hover base
+  const base = new THREE.Group();
+  base.position.set(0, -0.58, 0);
+  root.add(base);
+  const baseRing = new THREE.Mesh(new THREE.TorusGeometry(0.31, 0.055, 20, 48), metalMat);
+  baseRing.rotation.x = Math.PI / 2;
+  base.add(baseRing);
+  const baseCap = new THREE.Mesh(new THREE.CylinderGeometry(0.27, 0.3, 0.06, 40), darkMetalMat);
+  base.add(baseCap);
+  const baseGlow = new THREE.Mesh(new THREE.TorusGeometry(0.22, 0.02, 12, 40), glowMat);
+  baseGlow.rotation.x = Math.PI / 2;
+  baseGlow.position.y = -0.035;
+  base.add(baseGlow);
+
+  // Torso
+  const torso = new THREE.Mesh(new RoundedBoxGeometry(0.78, 0.7, 0.6, 6, 0.14), shellMat);
+  torso.position.set(0, -0.1, 0);
+  root.add(torso);
+  const waistSeam = new THREE.Mesh(new RoundedBoxGeometry(0.786, 0.014, 0.606, 4, 0.006), seamMat);
+  waistSeam.position.set(0, -0.3, 0);
+  root.add(waistSeam);
+  const chestPlate = new THREE.Mesh(new RoundedBoxGeometry(0.62, 0.3, 0.02, 4, 0.04), seamMat);
+  chestPlate.position.set(0, -0.04, 0.293);
+  root.add(chestPlate);
+  const chestPanel = new THREE.Mesh(new RoundedBoxGeometry(0.6, 0.28, 0.02, 4, 0.035), shellMat);
+  chestPanel.position.set(0, -0.04, 0.298);
+  root.add(chestPanel);
+  const stripe = new THREE.Mesh(new RoundedBoxGeometry(0.46, 0.07, 0.02, 3, 0.012), stripeMat);
+  stripe.position.set(0, -0.02, 0.309);
+  root.add(stripe);
+  const screwGeo = new THREE.CylinderGeometry(0.013, 0.013, 0.01, 12);
+  for (const [x, y] of [[-0.26, 0.07], [0.26, 0.07], [-0.26, -0.15], [0.26, -0.15]]) {
+    const s = new THREE.Mesh(screwGeo, metalMat);
+    s.rotation.x = Math.PI / 2;
+    s.position.set(x, y, 0.31);
+    root.add(s);
+  }
+
+  // Arms: shoulder -> upper arm -> elbow -> forearm -> hand
+  const arms = [-1, 1].map((side) => {
+    const shoulder = new THREE.Group();
+    shoulder.position.set(side * SHOULDER.x, SHOULDER.y, SHOULDER.z);
+    root.add(shoulder);
+    shoulder.add(new THREE.Mesh(new THREE.SphereGeometry(0.075, 20, 14), metalMat));
+    const upper = new THREE.Mesh(new THREE.CapsuleGeometry(0.052, UPPER_LEN - 0.08, 6, 14), shellMat);
+    upper.position.y = -UPPER_LEN / 2;
+    shoulder.add(upper);
+    const elbow = new THREE.Group();
+    elbow.position.y = -UPPER_LEN;
+    shoulder.add(elbow);
+    elbow.add(new THREE.Mesh(new THREE.SphereGeometry(0.056, 16, 12), metalMat));
+    const fore = new THREE.Mesh(new THREE.CapsuleGeometry(0.048, FORE_LEN - 0.08, 6, 14), shellMat);
+    fore.position.y = -FORE_LEN / 2;
+    elbow.add(fore);
+    const wrist = new THREE.Group();
+    wrist.position.y = -FORE_LEN;
+    elbow.add(wrist);
+    const hand = new THREE.Mesh(new THREE.SphereGeometry(0.075, 20, 16), darkMetalMat);
+    hand.scale.set(0.8, 1.05, 0.95);
+    hand.position.y = -0.03;
+    wrist.add(hand);
+    const thumb = new THREE.Mesh(new THREE.CapsuleGeometry(0.022, 0.05, 4, 8), darkMetalMat);
+    thumb.position.set(-side * 0.055, -0.02, 0.03);
+    thumb.rotation.z = side * DEG(35);
+    wrist.add(thumb);
+    return { side, shoulder, elbow, wrist, target: new THREE.Vector2(side * REST_HAND.x, REST_HAND.y) };
   });
 
-  const chestStripeMat = createChestStripeMaterial();
-  const groundShadowMat = createGroundShadowMaterial();
+  // Neck + head
+  const neck = new THREE.Mesh(new THREE.CylinderGeometry(0.1, 0.13, 0.14, 28), metalMat);
+  neck.position.set(0, 0.29, 0);
+  root.add(neck);
+  const head = new THREE.Group();
+  head.position.set(0, 0.35, 0);
+  root.add(head);
+  const headShell = new THREE.Mesh(new RoundedBoxGeometry(0.72, 0.5, 0.56, 6, 0.13), shellMat);
+  headShell.position.set(0, 0.25, 0);
+  head.add(headShell);
+  const headSeam = new THREE.Mesh(new RoundedBoxGeometry(0.726, 0.012, 0.566, 4, 0.006), seamMat);
+  headSeam.position.set(0, 0.06, 0);
+  head.add(headSeam);
+  const visorFrame = new THREE.Mesh(new RoundedBoxGeometry(0.6, 0.36, 0.04, 5, 0.07), darkMetalMat);
+  visorFrame.position.set(0, 0.25, 0.268);
+  head.add(visorFrame);
+  const visor = new THREE.Mesh(new RoundedBoxGeometry(0.56, 0.32, 0.04, 5, 0.06), visorMat);
+  visor.position.set(0, 0.25, 0.276);
+  head.add(visor);
 
-  // Soft glowing ground shadow (stays on the ground plane, scales with hover height)
-  const groundShadow = new THREE.Mesh(
-    new THREE.CircleGeometry(0.68, 40),
-    groundShadowMat
-  );
-  groundShadow.rotation.x = -Math.PI / 2;
-  groundShadow.position.set(0, -0.78, 0);
-  scene.add(groundShadow);
-
-  // Root group for Bolt (hovers & hops)
-  const robotRoot = new THREE.Group();
-  robotRoot.position.set(0, 0.04, 0);
-  scene.add(robotRoot);
-
-  // Hover base ring (replaces treads)
-  const hoverBaseGroup = new THREE.Group();
-  hoverBaseGroup.position.set(0, -0.56, 0);
-  robotRoot.add(hoverBaseGroup);
-
-  const outerHoverRing = new THREE.Mesh(
-    new THREE.TorusGeometry(0.32, 0.048, 16, 40),
-    hoverRingMat
-  );
-  outerHoverRing.rotation.x = Math.PI / 2;
-  hoverBaseGroup.add(outerHoverRing);
-
-  const innerHoverGlow = new THREE.Mesh(
-    new THREE.TorusGeometry(0.24, 0.018, 12, 36),
-    hoverGlowMat
-  );
-  innerHoverGlow.rotation.x = Math.PI / 2;
-  innerHoverGlow.position.y = -0.01;
-  hoverBaseGroup.add(innerHoverGlow);
-
-  // Rounded cube body (matte off-white)
-  const bodyMesh = new THREE.Mesh(
-    new RoundedBoxGeometry(0.76, 0.68, 0.58, 5, 0.13),
-    bodyMat
-  );
-  bodyMesh.position.set(0, -0.1, 0);
-  robotRoot.add(bodyMesh);
-
-  // Blue accent stripe on chest
-  const chestStripe = new THREE.Mesh(
-    new RoundedBoxGeometry(0.56, 0.075, 0.03, 3, 0.014),
-    chestStripeMat
-  );
-  chestStripe.position.set(0, -0.03, 0.282);
-  robotRoot.add(chestStripe);
-
-  // Paddle arms (left & right)
-  const armGeom = new RoundedBoxGeometry(0.11, 0.42, 0.16, 4, 0.045);
-  const shoulderGeom = new THREE.SphereGeometry(0.068, 16, 12);
-
-  const leftArmPivot = new THREE.Group();
-  leftArmPivot.position.set(-0.44, -0.01, 0);
-  robotRoot.add(leftArmPivot);
-  leftArmPivot.add(new THREE.Mesh(shoulderGeom, jointMat));
-  const leftPaddle = new THREE.Mesh(armGeom, bodyMat);
-  leftPaddle.position.set(-0.045, -0.18, 0.02);
-  leftPaddle.rotation.z = THREE.MathUtils.degToRad(5);
-  leftArmPivot.add(leftPaddle);
-
-  const rightArmPivot = new THREE.Group();
-  rightArmPivot.position.set(0.44, -0.01, 0);
-  robotRoot.add(rightArmPivot);
-  rightArmPivot.add(new THREE.Mesh(shoulderGeom, jointMat));
-  const rightPaddle = new THREE.Mesh(armGeom, bodyMat);
-  rightPaddle.position.set(0.045, -0.18, 0.02);
-  rightPaddle.rotation.z = THREE.MathUtils.degToRad(-5);
-  rightArmPivot.add(rightPaddle);
-
-  // Short neck
-  const neckMesh = new THREE.Mesh(
-    new THREE.CylinderGeometry(0.11, 0.135, 0.14, 24),
-    jointMat
-  );
-  neckMesh.position.set(0, 0.29, 0);
-  robotRoot.add(neckMesh);
-
-  // Head pivot
-  const headGroup = new THREE.Group();
-  headGroup.position.set(0, 0.35, 0);
-  robotRoot.add(headGroup);
-
-  const headMesh = new THREE.Mesh(
-    new RoundedBoxGeometry(0.7, 0.48, 0.54, 5, 0.12),
-    bodyMat
-  );
-  headMesh.position.set(0, 0.24, 0);
-  headGroup.add(headMesh);
-
-  // Recessed faceplate for crisp round lens eyes (toy-like, non-binocular)
-  const visorMesh = new THREE.Mesh(
-    new RoundedBoxGeometry(0.54, 0.28, 0.05, 4, 0.05),
-    visorMat
-  );
-  visorMesh.position.set(0, 0.24, 0.255);
-  headGroup.add(visorMesh);
-
-  // Two round lens eyes with glowing irises
-  const eyeBezelGeom = new THREE.TorusGeometry(0.088, 0.015, 12, 32);
-  const eyeLensGeom = new THREE.CircleGeometry(0.082, 28);
-  const irisGeom = new THREE.RingGeometry(0.036, 0.068, 32);
-  const pupilGeom = new THREE.CircleGeometry(0.035, 24);
-  const glintGeom = new THREE.CircleGeometry(0.013, 14);
-  const glintMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
-
+  // Eyes
   const eyeGroups = [];
   const irisHolders = [];
-  [-0.135, 0.135].forEach((xOffset) => {
-    const eyeGroup = new THREE.Group();
-    eyeGroup.position.set(xOffset, 0.24, 0.282);
-    headGroup.add(eyeGroup);
-
-    const bezel = new THREE.Mesh(eyeBezelGeom, bezelMat);
-    eyeGroup.add(bezel);
-
-    const lens = new THREE.Mesh(eyeLensGeom, visorMat);
-    lens.position.z = -0.002;
-    eyeGroup.add(lens);
-
-    const irisHolder = new THREE.Group();
-    irisHolder.position.z = 0.003;
-    eyeGroup.add(irisHolder);
-
-    const iris = new THREE.Mesh(irisGeom, irisMat);
-    irisHolder.add(iris);
-
-    const pupil = new THREE.Mesh(pupilGeom, pupilMat);
+  const irisGeo = new THREE.RingGeometry(0.034, 0.066, 40);
+  const pupilGeo = new THREE.CircleGeometry(0.034, 28);
+  const glintGeo = new THREE.CircleGeometry(0.012, 14);
+  const eyeRimGeo = new THREE.TorusGeometry(0.084, 0.012, 12, 40);
+  for (const x of [-0.13, 0.13]) {
+    const g = new THREE.Group();
+    g.position.set(x, 0.29, 0.298);
+    head.add(g);
+    g.add(new THREE.Mesh(eyeRimGeo, darkMetalMat));
+    const holder = new THREE.Group();
+    holder.position.z = 0.002;
+    g.add(holder);
+    holder.add(new THREE.Mesh(irisGeo, irisMat));
+    const pupil = new THREE.Mesh(pupilGeo, pupilMat);
     pupil.position.z = 0.001;
-    irisHolder.add(pupil);
+    holder.add(pupil);
+    const glint = new THREE.Mesh(glintGeo, glintMat);
+    glint.position.set(0.024, 0.024, 0.002);
+    holder.add(glint);
+    eyeGroups.push(g);
+    irisHolders.push(holder);
+  }
 
-    const glint = new THREE.Mesh(glintGeom, glintMat);
-    glint.position.set(0.022, 0.022, 0.002);
-    irisHolder.add(glint);
+  // LED mouth: 7 bars that animate with speech
+  const MOUTH_Y = 0.14;
+  const mouthBars = [];
+  const barGeo = new RoundedBoxGeometry(0.018, 0.06, 0.008, 2, 0.008);
+  for (let i = 0; i < 7; i++) {
+    const b = new THREE.Mesh(barGeo, mouthMat);
+    b.position.set((i - 3) * 0.028, MOUTH_Y, 0.299);
+    head.add(b);
+    mouthBars.push(b);
+  }
 
-    eyeGroups.push(eyeGroup);
-    irisHolders.push(irisHolder);
+  // Ear speakers (the hands cup these while listening)
+  const EAR_X = 0.375;
+  const ears = [-1, 1].map((side) => {
+    const ear = new THREE.Group();
+    ear.position.set(side * EAR_X, 0.26, 0);
+    head.add(ear);
+    const cap = new THREE.Mesh(new THREE.CylinderGeometry(0.1, 0.1, 0.05, 32), metalMat);
+    cap.rotation.z = Math.PI / 2;
+    ear.add(cap);
+    const glow = new THREE.Mesh(new THREE.TorusGeometry(0.06, 0.012, 10, 32), earGlowMat);
+    glow.rotation.y = Math.PI / 2;
+    glow.position.x = side * 0.028;
+    ear.add(glow);
+    return ear;
   });
 
-  // Small antenna pivoting from top of head
-  const antennaPivot = new THREE.Group();
-  antennaPivot.position.set(0, 0.48, -0.02);
-  headGroup.add(antennaPivot);
+  // Antenna
+  const antenna = new THREE.Group();
+  antenna.position.set(0, 0.5, -0.02);
+  head.add(antenna);
+  const collar = new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0.06, 0.035, 20), metalMat);
+  collar.position.y = 0.012;
+  antenna.add(collar);
+  const stem = new THREE.Mesh(new THREE.CylinderGeometry(0.013, 0.018, 0.2, 14), metalMat);
+  stem.position.y = 0.12;
+  antenna.add(stem);
+  const tip = new THREE.Mesh(new THREE.SphereGeometry(0.045, 24, 18), antennaTipMat);
+  tip.position.y = 0.235;
+  antenna.add(tip);
 
-  const antennaCollar = new THREE.Mesh(
-    new THREE.CylinderGeometry(0.048, 0.06, 0.035, 18),
-    jointMat
-  );
-  antennaCollar.position.y = 0.012;
-  antennaPivot.add(antennaCollar);
+  // ---------- sound-wave arcs (pooled) ----------
+  const arcGeoR = new THREE.RingGeometry(0.88, 1.0, 32, 1, -0.55, 1.1); // opens to +x
+  const waves = [];
+  for (let i = 0; i < 18; i++) {
+    const mat = new THREE.MeshBasicMaterial({
+      color: COLORS.accent, transparent: true, opacity: 0, depthWrite: false, depthTest: false, blending: THREE.AdditiveBlending, toneMapped: false, side: THREE.DoubleSide,
+    });
+    const m = new THREE.Mesh(arcGeoR, mat);
+    m.renderOrder = 10;
+    m.visible = false;
+    head.add(m);
+    waves.push({ mesh: m, life: -1, dur: 1, kind: 'out', side: 1, strength: 1 });
+  }
+  function spawnWave(kind, side, strength = 1) {
+    const w = waves.find((x) => x.life < 0);
+    if (!w) return;
+    w.life = 0;
+    w.kind = kind;
+    w.side = side;
+    w.strength = strength;
+    w.dur = kind === 'out' ? 0.9 : 0.7;
+    w.mesh.visible = true;
+    w.mesh.rotation.set(0, 0, side < 0 ? Math.PI : 0);
+  }
 
-  const antennaStem = new THREE.Mesh(
-    new THREE.CylinderGeometry(0.015, 0.02, 0.19, 14),
-    jointMat
-  );
-  antennaStem.position.y = 0.115;
-  antennaPivot.add(antennaStem);
-
-  const antennaTip = new THREE.Mesh(
-    new THREE.SphereGeometry(0.045, 20, 16),
-    antennaTipMat
-  );
-  antennaTip.position.y = 0.225;
-  antennaPivot.add(antennaTip);
-
-  // OrbitControls auto-return after 3 s without user input
+  // ---------- view controls ----------
   let isDragging = false;
   let isReturning = false;
   let returnTimer = null;
-  const currentSpherical = new THREE.Spherical();
-  const offsetVec = new THREE.Vector3();
-
-  const onControlsStart = () => {
-    isDragging = true;
-    isReturning = false;
-    if (returnTimer !== null) {
-      clearTimeout(returnTimer);
-      returnTimer = null;
-    }
-  };
-
-  const onControlsEnd = () => {
+  const sph = new THREE.Spherical();
+  const tmpV = new THREE.Vector3();
+  const onStart = () => { isDragging = true; isReturning = false; clearTimeout(returnTimer); };
+  const onEnd = () => {
     isDragging = false;
-    if (returnTimer !== null) clearTimeout(returnTimer);
-    returnTimer = setTimeout(() => {
-      returnTimer = null;
-      if (!isDragging && !disposed) {
-        isReturning = true;
-      }
-    }, INACTIVITY_RESET_MS);
+    clearTimeout(returnTimer);
+    returnTimer = setTimeout(() => { if (!isDragging && !disposed) isReturning = true; }, INACTIVITY_RESET_MS);
   };
-
-  controls.addEventListener('start', onControlsStart);
-  controls.addEventListener('end', onControlsEnd);
-
+  controls.addEventListener('start', onStart);
+  controls.addEventListener('end', onEnd);
   function resetView() {
-    if (returnTimer !== null) {
-      clearTimeout(returnTimer);
-      returnTimer = null;
-    }
+    clearTimeout(returnTimer);
     isReturning = false;
     controls.target.set(0, TARGET_Y, 0);
     camera.position.copy(defaultCamPos);
     controls.update();
   }
-
   resetChip.addEventListener('click', resetView);
 
-  // State machine & smooth pose blending
-  let currentState = 'idle';
-  let fromPose = clonePose(getBasePose('idle'));
-  let targetPose = clonePose(getBasePose('idle'));
-  let currentPose = clonePose(getBasePose('idle'));
-  let blendElapsed = BLEND_DURATION;
+  // ---------- state ----------
+  let state = 'idle';
+  let stateTime = 0;
+  const pose = { ...basePose('idle'), irisColor: COLORS.irisIdle.clone() };
+  let target = basePose('idle');
 
-  // Real-event signals
-  let rawMicLevel = 0;
-  let smoothMicLevel = 0;
-  let silenceElapsed = 0;
-
-  // Event-driven micro-animations
-  let nodTimer = -1; // listening onWord(): 2° nod over 150 ms
-  const NOD_DURATION = 0.15;
-
-  let speakPulse = 0; // speaking onWord(): brief chest stripe pulse
-
-  let savedTimer = -1; // saved: 200 ms squash-and-hop -> idle
-  const SAVED_DURATION = 0.2;
-
-  let errorTimer = -1; // error: short head shake + 1.5 s amber irises -> idle
-  const ERROR_DURATION = 1.5;
-  const ERROR_SHAKE_DURATION = 0.42;
-
-  // Idle random blink (every 4–7 s)
-  let nextBlinkIn = 4 + Math.random() * 3;
-  let blinkProgress = -1;
-  const BLINK_DURATION = 0.15;
-
+  let rawLevel = 0;
+  let level = 0;
+  let silence = 0;
+  let nod = -1;
+  let speakEnergy = 0; // drives the mouth + outgoing waves
+  let murmurLeft = 0;
+  let gestureSide = 1;
+  let gesture = 0; // speaking hand gesture envelope
+  let waveCooldown = 0;
+  let earWaveCooldown = 0;
+  let oneShot = -1; // saved / error timer
+  let lookTimer = 2;
+  const look = { yaw: 0, pitch: 0, tyaw: 0, tpitch: 0 };
+  let blinkIn = 3 + Math.random() * 3;
+  let blink = -1;
   let elapsed = 0;
-  let sweepPhase = 0;
-  let speakingSwayPhase = 0;
+  let sweep = 0;
 
   function setState(name) {
     const next = VALID_STATES.has(name) ? name : 'idle';
-    if (next === currentState && next !== 'saved' && next !== 'error') {
-      return;
-    }
-
-    currentState = next;
-    fromPose = clonePose(currentPose);
-    targetPose = clonePose(getBasePose(next));
-    blendElapsed = 0;
-
-    if (next === 'listening') {
-      silenceElapsed = 0;
-    } else {
-      rawMicLevel = 0;
-    }
-
-    if (next === 'saved') {
-      savedTimer = 0;
-    } else {
-      savedTimer = -1;
-    }
-
-    if (next === 'error') {
-      errorTimer = 0;
-    } else {
-      errorTimer = -1;
-    }
-
-    if (next === 'speaking') {
-      speakingSwayPhase = 0;
-      speakPulse = 0;
-    }
-
-    if (next === 'processing') {
-      sweepPhase = 0;
-    }
+    if (next === state && next !== 'saved' && next !== 'error') return;
+    state = next;
+    stateTime = 0;
+    target = basePose(next);
+    if (next !== 'listening') rawLevel = 0;
+    oneShot = next === 'saved' || next === 'error' ? 0 : -1;
+    if (next === 'speaking') speakEnergy = Math.max(speakEnergy, 0.5);
   }
 
-  function setLevel(level) {
-    const clamped = Number.isFinite(level) ? Math.max(0, Math.min(1, level)) : 0;
-    rawMicLevel = clamped;
-    if (clamped >= SILENCE_THRESHOLD) {
-      silenceElapsed = 0;
-    }
+  function setLevel(v) {
+    rawLevel = Number.isFinite(v) ? clamp(v, 0, 1) : 0;
+    if (rawLevel >= SILENCE_THRESHOLD) silence = 0;
   }
 
   function onWord() {
-    if (currentState === 'listening') {
-      nodTimer = 0;
-    } else if (currentState === 'speaking') {
-      speakPulse = 1.0;
+    if (state === 'listening') nod = 0;
+    else if (state === 'speaking') {
+      speakEnergy = 1;
+      gesture = Math.min(1, gesture + 0.35);
+      if (waveCooldown <= 0) { spawnWave('out', 1); spawnWave('out', -1); waveCooldown = 0.16; }
     }
   }
 
-  // Temp colors to avoid per-frame allocations
-  const tmpColor = new THREE.Color();
-  const whiteColor = new THREE.Color(0xffffff);
+  function murmur(seconds = 0.6) {
+    murmurLeft = Math.max(murmurLeft, seconds);
+    nod = 0;
+  }
 
-  // Render loop (pauses when tab is hidden)
-  let rafId = null;
-  let lastTime = performance.now();
+  // ---------- frame loop ----------
+  const tmpColor = new THREE.Color();
+  const white = new THREE.Color(0xffffff);
+  const earLocal = new THREE.Vector3();
+  const headLocal = new THREE.Vector3();
+  let raf = null;
+  let last = performance.now();
+
+  function desiredHand(arm) {
+    const s = arm.side;
+    const t = stateTime;
+    switch (state) {
+      case 'listening': {
+        // Cup the hand just behind the ear speaker.
+        earLocal.set(s * (EAR_X + 0.07), 0.26, -0.02);
+        head.localToWorld(earLocal);
+        root.worldToLocal(earLocal);
+        const wobble = Math.sin(elapsed * 3 + s) * 0.01 * (0.5 + level);
+        return [earLocal.x, earLocal.y + wobble];
+      }
+      case 'processing': {
+        if (s === 1) {
+          // "Thinking": right hand scratches the side of the head.
+          headLocal.set(EAR_X + 0.05, 0.47, 0);
+          head.localToWorld(headLocal);
+          root.worldToLocal(headLocal);
+          return [headLocal.x, headLocal.y + Math.sin(elapsed * 14) * 0.012];
+        }
+        return [s * REST_HAND.x, REST_HAND.y];
+      }
+      case 'speaking': {
+        const g = gesture * (s === gestureSide ? 1 : 0.35);
+        return [s * (REST_HAND.x + 0.12 * g), REST_HAND.y + 0.3 * g + Math.sin(elapsed * 4 + s) * 0.02 * g];
+      }
+      case 'saved': {
+        const up = Math.sin(clamp(t / 0.9, 0, 1) * Math.PI);
+        return [s * (REST_HAND.x + 0.1 * up), REST_HAND.y + 0.85 * up];
+      }
+      case 'error': {
+        const shrug = Math.sin(clamp(t / 1.2, 0, 1) * Math.PI);
+        return [s * (REST_HAND.x + 0.16 * shrug), REST_HAND.y + 0.2 * shrug];
+      }
+      default:
+        return [s * REST_HAND.x, REST_HAND.y + Math.sin(elapsed * 1.6 + s * 1.3) * 0.015];
+    }
+  }
 
   function step(now) {
-    if (disposed || document.visibilityState === 'hidden') {
-      rafId = null;
-      return;
-    }
-
-    const dt = Math.min((now - lastTime) / 1000, 0.05);
-    lastTime = now;
+    if (disposed || document.visibilityState === 'hidden') { raf = null; return; }
+    // rAF timestamps can be slightly earlier than performance.now() on the first
+    // frame; a negative dt would run every damped lerp backwards and explode.
+    const dt = clamp((now - last) / 1000, 0, 0.05);
+    last = now;
     elapsed += dt;
+    stateTime += dt;
 
-    // 1. Auto-return camera after 3 s idle
+    // camera auto-return
     if (isReturning && !isDragging) {
-      offsetVec.copy(camera.position).sub(controls.target);
-      currentSpherical.setFromVector3(offsetVec);
-      const damp = 1 - Math.exp(-5.5 * dt);
-      currentSpherical.theta = THREE.MathUtils.lerp(
-        currentSpherical.theta,
-        DEFAULT_THETA,
-        damp
-      );
-      currentSpherical.phi = THREE.MathUtils.lerp(
-        currentSpherical.phi,
-        DEFAULT_PHI,
-        damp
-      );
-      currentSpherical.radius = DEFAULT_RADIUS;
-
-      offsetVec.setFromSpherical(currentSpherical);
-      camera.position.copy(controls.target).add(offsetVec);
-      camera.lookAt(controls.target);
-
-      if (
-        Math.abs(currentSpherical.theta - DEFAULT_THETA) < 0.002 &&
-        Math.abs(currentSpherical.phi - DEFAULT_PHI) < 0.002
-      ) {
+      tmpV.copy(camera.position).sub(controls.target);
+      sph.setFromVector3(tmpV);
+      const k = damp(5, dt);
+      sph.theta = lerp(sph.theta, DEFAULT_THETA, k);
+      sph.phi = lerp(sph.phi, DEFAULT_PHI, k);
+      sph.radius = DEFAULT_RADIUS;
+      tmpV.setFromSpherical(sph);
+      camera.position.copy(controls.target).add(tmpV);
+      if (Math.abs(sph.theta - DEFAULT_THETA) < 0.002 && Math.abs(sph.phi - DEFAULT_PHI) < 0.002) {
         camera.position.copy(defaultCamPos);
-        camera.lookAt(controls.target);
         isReturning = false;
       }
     }
     controls.update();
 
-    // 2. Smooth 275 ms pose blend
-    blendElapsed = Math.min(BLEND_DURATION, blendElapsed + dt);
-    const k = smoothstep(blendElapsed / BLEND_DURATION);
+    // pose blending (critically damped toward the state's target)
+    const kp = damp(9, dt);
+    for (const key of Object.keys(target)) {
+      if (key === 'irisColor') pose.irisColor.lerp(target.irisColor, kp);
+      else pose[key] = lerp(pose[key], target[key], kp);
+    }
 
-    currentPose.headPitch = THREE.MathUtils.lerp(fromPose.headPitch, targetPose.headPitch, k);
-    currentPose.headYaw = THREE.MathUtils.lerp(fromPose.headYaw, targetPose.headYaw, k);
-    currentPose.headRoll = THREE.MathUtils.lerp(fromPose.headRoll, targetPose.headRoll, k);
-    currentPose.antennaTilt = THREE.MathUtils.lerp(fromPose.antennaTilt, targetPose.antennaTilt, k);
-    currentPose.eyeScale = THREE.MathUtils.lerp(fromPose.eyeScale, targetPose.eyeScale, k);
-    currentPose.eyeLookY = THREE.MathUtils.lerp(fromPose.eyeLookY, targetPose.eyeLookY, k);
-    currentPose.irisGlow = THREE.MathUtils.lerp(fromPose.irisGlow, targetPose.irisGlow, k);
-    currentPose.antennaGlow = THREE.MathUtils.lerp(fromPose.antennaGlow, targetPose.antennaGlow, k);
-    currentPose.stripeSweep = THREE.MathUtils.lerp(fromPose.stripeSweep, targetPose.stripeSweep, k);
-    currentPose.irisColor.lerpColors(fromPose.irisColor, targetPose.irisColor, k);
+    // mic level
+    if (state === 'listening') {
+      silence = rawLevel < SILENCE_THRESHOLD ? silence + dt : 0;
+      const eff = silence > SILENCE_TIMEOUT ? 0 : rawLevel;
+      level += (eff - level) * damp(eff > level ? 14 : 5, dt);
+    } else level += (0 - level) * damp(8, dt);
 
-    // 3. Real mic level smoothing & 1 s silence dimming in listening
-    if (currentState === 'listening') {
-      if (rawMicLevel < SILENCE_THRESHOLD) {
-        silenceElapsed += dt;
+    // one-shots
+    let hop = 0, squashY = 1, squashXZ = 1, shake = 0;
+    if (oneShot >= 0) {
+      oneShot += dt;
+      if (state === 'saved') {
+        const p = clamp(oneShot / 0.45, 0, 1);
+        hop = Math.sin(p * Math.PI) * 0.09;
+        const w = Math.sin(p * Math.PI * 2);
+        squashY = 1 + w * 0.06;
+        squashXZ = 1 - w * 0.035;
+        if (oneShot > 1.1) setState('idle');
+      } else if (state === 'error') {
+        if (oneShot < 0.6) shake = Math.sin((oneShot / 0.6) * Math.PI * 5) * (1 - oneShot / 0.6) * DEG(12);
+        if (oneShot > 1.6) setState('idle');
+      }
+    }
+
+    // nod
+    let nodPitch = 0;
+    if (nod >= 0) {
+      nod += dt;
+      if (nod > 0.28) nod = -1;
+      else nodPitch = Math.sin((nod / 0.28) * Math.PI) * DEG(6);
+    }
+
+    // speaking energy, gestures, mouth
+    murmurLeft = Math.max(0, murmurLeft - dt);
+    if (murmurLeft > 0) speakEnergy = Math.max(speakEnergy, 0.45 + 0.25 * Math.sin(elapsed * 22));
+    const sustain = state === 'speaking' ? 0.35 : 0;
+    speakEnergy += (sustain - speakEnergy) * damp(state === 'speaking' ? 3.5 : 6, dt);
+    gesture += (0 - gesture) * damp(1.6, dt);
+    if (state === 'speaking' && Math.random() < dt * 0.4) gestureSide = -gestureSide;
+
+    // outgoing waves while speaking; incoming waves at the ears follow the real mic level
+    waveCooldown -= dt;
+    earWaveCooldown -= dt;
+    if ((state === 'speaking' || murmurLeft > 0) && waveCooldown <= 0) {
+      spawnWave('out', 1, 0.6 + speakEnergy * 0.4);
+      spawnWave('out', -1, 0.6 + speakEnergy * 0.4);
+      waveCooldown = 0.34;
+    }
+    if (state === 'listening' && level > 0.08 && earWaveCooldown <= 0) {
+      spawnWave('in', 1, level);
+      spawnWave('in', -1, level);
+      earWaveCooldown = 0.42 - level * 0.22;
+    }
+    for (const w of waves) {
+      if (w.life < 0) continue;
+      w.life += dt;
+      const p = w.life / w.dur;
+      if (p >= 1) { w.life = -1; w.mesh.visible = false; w.mesh.material.opacity = 0; continue; }
+      if (w.kind === 'out') {
+        // ")))" arcs centred on the mouth, travelling out past the sides of the head
+        const r = lerp(0.3, 0.66, p);
+        w.mesh.scale.set(r, r * 0.85, 1);
+        w.mesh.position.set(0, MOUTH_Y + 0.02, 0.31);
+        w.mesh.material.opacity = Math.sin(Math.min(1, p * 1.6) * Math.PI * 0.5) * Math.pow(1 - p, 1.2) * 1.4 * w.strength;
       } else {
-        silenceElapsed = 0;
+        const r = lerp(0.36, 0.09, p);
+        w.mesh.scale.set(r, r, 1);
+        w.mesh.position.set(w.side * (EAR_X + 0.12), 0.26, 0.12);
+        w.mesh.material.opacity = Math.sin(p * Math.PI) * 0.85 * clamp(w.strength * 1.6, 0.25, 1);
       }
-      const effectiveLevel = silenceElapsed > SILENCE_TIMEOUT ? 0 : rawMicLevel;
-      const rate = effectiveLevel > smoothMicLevel ? 14 : 6;
-      smoothMicLevel += (effectiveLevel - smoothMicLevel) * (1 - Math.exp(-rate * dt));
-    } else {
-      smoothMicLevel += (0 - smoothMicLevel) * (1 - Math.exp(-8 * dt));
+      w.mesh.material.color.copy(pose.irisColor).lerp(white, 0.35);
     }
 
-    // 4. Advance one-shot event timers (saved -> idle, error -> idle)
-    let hopY = 0;
-    let squashY = 1;
-    let squashXZ = 1;
-    let headYawOffset = 0;
-    let headPitchOffset = 0;
-    let headRollOffset = 0;
+    // idle life: look around + blink (blink in every state except error)
     let hoverY = 0;
-    let blinkFactor = 1;
-
-    if (currentState === 'saved' && savedTimer >= 0) {
-      savedTimer += dt;
-      const p = Math.min(1, savedTimer / SAVED_DURATION);
-      if (!reducedMotion) {
-        // One small squash-and-hop (200 ms, ≤ 4 px)
-        hopY = Math.sin(p * Math.PI) * 0.036;
-        const squashWave = Math.sin(p * Math.PI * 2);
-        squashY = 1 + squashWave * 0.045;
-        squashXZ = 1 - squashWave * 0.025;
-      }
-      if (savedTimer >= SAVED_DURATION) {
-        savedTimer = -1;
-        setState('idle');
-      }
-    }
-
-    if (currentState === 'error' && errorTimer >= 0) {
-      errorTimer += dt;
-      if (!reducedMotion && errorTimer < ERROR_SHAKE_DURATION) {
-        const p = errorTimer / ERROR_SHAKE_DURATION;
-        // Short head shake (≤ 5.5°)
-        headYawOffset =
-          Math.sin(p * Math.PI * 4) * (1 - p) * THREE.MathUtils.degToRad(5.5);
-      }
-      if (errorTimer >= ERROR_DURATION) {
-        errorTimer = -1;
-        setState('idle');
-      }
-    }
-
-    // 5. Event-driven micro-motions & state behaviors
-    if (nodTimer >= 0) {
-      nodTimer += dt;
-      if (nodTimer >= NOD_DURATION) {
-        nodTimer = -1;
-      } else if (!reducedMotion) {
-        const p = nodTimer / NOD_DURATION;
-        // Tiny 2° nod over 150 ms
-        headPitchOffset += Math.sin(p * Math.PI) * THREE.MathUtils.degToRad(2);
-      }
-    }
-
-    // Speaking word-boundary pulse decays smoothly
-    if (speakPulse > 0.001) {
-      speakPulse *= Math.exp(-9.5 * dt);
-    } else {
-      speakPulse = 0;
-    }
-
-    // Processing chest stripe sweep
-    if (currentPose.stripeSweep > 0.01) {
-      sweepPhase = (sweepPhase + dt * 0.55) % 1.0;
-    }
-
+    let headRollLife = 0;
+    let headYawLife = 0;
+    let blinkF = 1;
     if (!reducedMotion) {
-      if (currentState === 'idle') {
-        // Slow hover bob (±1.6 px) + random blink every 4–7 s
-        hoverY = Math.sin(elapsed * 1.85) * 0.016;
-        nextBlinkIn -= dt;
-        if (nextBlinkIn <= 0 && blinkProgress < 0) {
-          blinkProgress = 0;
+      if (state === 'idle') {
+        hoverY = Math.sin(elapsed * 1.7) * 0.035;
+        lookTimer -= dt;
+        if (lookTimer <= 0) {
+          look.tyaw = (Math.random() - 0.5) * DEG(22);
+          look.tpitch = (Math.random() - 0.5) * DEG(10);
+          lookTimer = 2.5 + Math.random() * 3;
         }
-        if (blinkProgress >= 0) {
-          blinkProgress += dt;
-          if (blinkProgress >= BLINK_DURATION) {
-            blinkProgress = -1;
-            nextBlinkIn = 4 + Math.random() * 3;
-          } else {
-            const bp = blinkProgress / BLINK_DURATION;
-            blinkFactor = 1 - Math.sin(bp * Math.PI) * 0.92;
-          }
+      } else {
+        look.tyaw = 0;
+        look.tpitch = 0;
+        hoverY = Math.sin(elapsed * (state === 'listening' ? 2.2 : 1.5)) * 0.022;
+      }
+      look.yaw = lerp(look.yaw, look.tyaw, damp(2.2, dt));
+      look.pitch = lerp(look.pitch, look.tpitch, damp(2.2, dt));
+      if (state === 'listening') headRollLife = Math.sin(elapsed * 0.9) * DEG(6) + level * DEG(4);
+      if (state === 'speaking') {
+        headRollLife = Math.sin(elapsed * 2.4) * DEG(4);
+        headYawLife = Math.sin(elapsed * 1.3) * DEG(6);
+        nodPitch += speakEnergy * Math.sin(elapsed * 9) * DEG(3);
+      }
+      if (state === 'processing') headYawLife = Math.sin(elapsed * 0.8) * DEG(5);
+
+      if (state !== 'error') {
+        blinkIn -= dt;
+        if (blinkIn <= 0 && blink < 0) blink = 0;
+        if (blink >= 0) {
+          blink += dt;
+          if (blink > 0.14) { blink = -1; blinkIn = 2.5 + Math.random() * 4; }
+          else blinkF = 1 - Math.sin((blink / 0.14) * Math.PI) * 0.95;
         }
-      } else if (currentState === 'listening') {
-        hoverY = Math.sin(elapsed * 2.1) * 0.012;
-      } else if (currentState === 'processing') {
-        hoverY = Math.sin(elapsed * 1.5) * 0.01;
-      } else if (currentState === 'speaking') {
-        // Speaking: minimal — slight head sway (±2°) + chest pulse; nothing else moves
-        speakingSwayPhase += dt * 2.3;
-        headRollOffset = Math.sin(speakingSwayPhase) * THREE.MathUtils.degToRad(2);
-        hoverY = 0;
       }
     }
 
-    // 6. Apply transforms (respecting prefers-reduced-motion: drop body/idle motion, keep eye-glow cues)
-    const totalYOffset = reducedMotion ? 0 : hoverY + hopY;
-    robotRoot.position.y = 0.04 + totalYOffset;
-    robotRoot.scale.set(
-      reducedMotion ? 1 : squashXZ,
-      reducedMotion ? 1 : squashY,
-      reducedMotion ? 1 : squashXZ
-    );
-
+    // apply body
+    const yOff = reducedMotion ? 0 : hoverY + hop;
+    root.position.y = 0.04 + yOff;
+    root.scale.set(reducedMotion ? 1 : squashXZ, reducedMotion ? 1 : squashY, reducedMotion ? 1 : squashXZ);
     if (reducedMotion) {
-      headGroup.rotation.set(0, 0, 0);
-      antennaPivot.rotation.set(0, 0, 0);
+      head.rotation.set(0, 0, 0);
+      antenna.rotation.set(0, 0, 0);
     } else {
-      headGroup.rotation.set(
-        currentPose.headPitch + headPitchOffset,
-        currentPose.headYaw + headYawOffset,
-        currentPose.headRoll + headRollOffset
+      head.rotation.set(
+        pose.headPitch + nodPitch + look.pitch,
+        pose.headYaw + shake + headYawLife + look.yaw,
+        pose.headRoll + headRollLife,
       );
-      antennaPivot.rotation.set(currentPose.antennaTilt, 0, 0);
+      antenna.rotation.set(pose.antennaTilt + (state === 'listening' ? Math.sin(elapsed * 7) * DEG(4) * level : 0), 0, Math.sin(elapsed * 1.1) * DEG(3));
+    }
+    head.updateMatrixWorld(true);
+
+    // arms (IK toward smoothed hand targets)
+    for (const arm of arms) {
+      const [tx, ty] = reducedMotion ? [arm.side * REST_HAND.x, REST_HAND.y] : desiredHand(arm);
+      const k = damp(state === 'listening' || state === 'saved' ? 7 : 5, dt);
+      arm.target.x = lerp(arm.target.x, tx, k);
+      arm.target.y = lerp(arm.target.y, ty, k);
+      const [a1, a2, world] = solveArm(arm.side * SHOULDER.x, SHOULDER.y, arm.target.x, arm.target.y, arm.side);
+      arm.shoulder.rotation.set(0, 0, a1);
+      arm.elbow.rotation.set(0, 0, a2);
+      // Turn the hand so the palm faces inward when raised (cupping the ear).
+      const raise = clamp((arm.target.y - REST_HAND.y) / 0.9, 0, 1);
+      arm.wrist.rotation.set(0, 0, -world + arm.side * DEG(160) * raise);
     }
 
-    // Eyes (keep eye-glow cues even with reduced motion)
-    const eyeScaleY = (reducedMotion ? 1 : currentPose.eyeScale) * blinkFactor;
-    const eyeScaleX = reducedMotion ? 1 : currentPose.eyeScale;
+    // eyes
+    const eyeS = reducedMotion ? 1 : pose.eyeScale;
     for (let i = 0; i < eyeGroups.length; i++) {
-      eyeGroups[i].scale.set(eyeScaleX, eyeScaleY, 1);
-      irisHolders[i].position.y = reducedMotion ? 0 : currentPose.eyeLookY;
+      eyeGroups[i].scale.set(eyeS, eyeS * blinkF, 1);
+      irisHolders[i].position.x = reducedMotion ? 0 : pose.eyeLookX + look.yaw * -0.04;
+      irisHolders[i].position.y = reducedMotion ? 0 : pose.eyeLookY;
     }
 
-    // Iris & antenna glow driven by state + real mic level
-    const isCalmSilence =
-      currentState === 'listening' && silenceElapsed > SILENCE_TIMEOUT;
-    const baseIrisGlow = isCalmSilence ? 0.24 : currentPose.irisGlow;
-    const finalIrisGlow = Math.min(1, baseIrisGlow + smoothMicLevel * 0.65);
+    // mouth bars
+    for (let i = 0; i < mouthBars.length; i++) {
+      const centre = 1 - Math.abs(i - 3) / 4;
+      const n = 0.5 + 0.5 * Math.sin(elapsed * (17 + i * 3.1) + i * 1.7);
+      const h = 0.12 + speakEnergy * (0.35 + 0.65 * n) * (0.5 + 0.5 * centre);
+      mouthBars[i].scale.y = reducedMotion ? 0.3 + speakEnergy * 0.4 : h;
+    }
 
-    tmpColor.copy(currentPose.irisColor).lerp(whiteColor, finalIrisGlow * 0.42);
+    // glow
+    const calm = state === 'listening' && silence > SILENCE_TIMEOUT;
+    const irisG = Math.min(1, (calm ? 0.26 : pose.irisGlow) + level * 0.6 + speakEnergy * 0.2);
+    tmpColor.copy(pose.irisColor).lerp(white, irisG * 0.4);
     irisMat.color.copy(tmpColor);
+    mouthMat.color.copy(pose.irisColor).lerp(white, 0.15 + speakEnergy * 0.35);
+    const antG = Math.min(1, (calm ? 0.15 : pose.antennaGlow) + level * 0.85);
+    antennaTipMat.color.copy(pose.irisColor);
+    antennaTipMat.emissive.copy(pose.irisColor);
+    antennaTipMat.emissiveIntensity = 0.3 + antG * 1.6;
+    earGlowMat.color.copy(pose.irisColor);
+    earGlowMat.opacity = 0.15 + pose.earGlow * 0.5 + level * 0.4;
+    glowMat.color.copy(pose.irisColor);
+    glowMat.opacity = 0.5 + irisG * 0.4;
 
-    const baseAntGlow = isCalmSilence ? 0.14 : currentPose.antennaGlow;
-    const finalAntGlow = Math.min(1, baseAntGlow + smoothMicLevel * 0.85);
-    antennaTipMat.color.copy(currentPose.irisColor);
-    antennaTipMat.emissive.copy(currentPose.irisColor);
-    antennaTipMat.emissiveIntensity = 0.2 + finalAntGlow * 1.4;
+    const sh = 1 - yOff * 3.2;
+    ground.scale.set(sh, sh, 1);
+    groundMat.uniforms.uColor.value.copy(pose.irisColor);
+    groundMat.uniforms.uOpacity.value = clamp(0.5 - yOff * 2.5 + level * 0.15, 0.25, 0.7);
 
-    // Hover base glow & ground shadow synced to hover height
-    hoverGlowMat.color.copy(currentPose.irisColor);
-    hoverGlowMat.opacity = 0.52 + finalIrisGlow * 0.35;
-
-    const shadowScale = 1.0 - totalYOffset * 4.2;
-    groundShadow.scale.set(shadowScale, shadowScale, 1);
-    groundShadowMat.uniforms.uColor.value.copy(currentPose.irisColor);
-    groundShadowMat.uniforms.uOpacity.value = Math.max(
-      0.22,
-      Math.min(0.65, 0.44 - totalYOffset * 3.5 + smoothMicLevel * 0.14)
-    );
-
-    // Chest stripe shader uniforms
-    chestStripeMat.uniforms.uBaseGlow.value =
-      0.42 + smoothMicLevel * 0.35 + (currentState === 'speaking' ? 0.15 : 0);
-    chestStripeMat.uniforms.uSweepActive.value = reducedMotion
-      ? 0
-      : currentPose.stripeSweep;
-    chestStripeMat.uniforms.uSweepPos.value = sweepPhase;
-    chestStripeMat.uniforms.uSpeakPulse.value = speakPulse;
+    if (pose.stripeSweep > 0.01) sweep = (sweep + dt * 0.6) % 1;
+    stripeMat.uniforms.uBaseGlow.value = 0.42 + level * 0.35 + speakEnergy * 0.3;
+    stripeMat.uniforms.uSweepActive.value = reducedMotion ? 0 : pose.stripeSweep;
+    stripeMat.uniforms.uSweepPos.value = sweep;
+    stripeMat.uniforms.uSpeakPulse.value = state === 'speaking' ? speakEnergy * 0.6 : 0;
 
     renderer.render(scene, camera);
-    rafId = requestAnimationFrame(step);
+    raf = requestAnimationFrame(step);
   }
 
   function startLoop() {
-    if (disposed || rafId !== null || document.visibilityState === 'hidden') return;
-    lastTime = performance.now();
-    rafId = requestAnimationFrame(step);
+    if (disposed || raf !== null || document.visibilityState === 'hidden') return;
+    last = performance.now();
+    raf = requestAnimationFrame(step);
   }
-
   function stopLoop() {
-    if (rafId !== null) {
-      cancelAnimationFrame(rafId);
-      rafId = null;
-    }
+    if (raf !== null) cancelAnimationFrame(raf);
+    raf = null;
   }
-
-  const onVisibilityChange = () => {
-    if (document.visibilityState === 'hidden') {
-      stopLoop();
-    } else {
-      startLoop();
-    }
-  };
-  document.addEventListener('visibilitychange', onVisibilityChange);
-
+  const onVis = () => (document.visibilityState === 'hidden' ? stopLoop() : startLoop());
+  document.addEventListener('visibilitychange', onVis);
   startLoop();
 
   function destroy() {
     if (disposed) return;
     disposed = true;
     stopLoop();
-
-    if (returnTimer !== null) {
-      clearTimeout(returnTimer);
-      returnTimer = null;
-    }
-
-    document.removeEventListener('visibilitychange', onVisibilityChange);
+    clearTimeout(returnTimer);
+    document.removeEventListener('visibilitychange', onVis);
     motionQuery.removeEventListener('change', onMotionChange);
-    controls.removeEventListener('start', onControlsStart);
-    controls.removeEventListener('end', onControlsEnd);
+    controls.removeEventListener('start', onStart);
+    controls.removeEventListener('end', onEnd);
     resetChip.removeEventListener('click', resetView);
-
     controls.dispose();
-
-    scene.traverse((obj) => {
-      if (obj.geometry) {
-        obj.geometry.dispose();
-      }
-      if (obj.material) {
-        if (Array.isArray(obj.material)) {
-          obj.material.forEach((m) => m.dispose());
-        } else {
-          obj.material.dispose();
-        }
-      }
+    scene.traverse((o) => {
+      o.geometry?.dispose();
+      if (o.material) (Array.isArray(o.material) ? o.material : [o.material]).forEach((m) => m.dispose());
     });
-
+    envTex.dispose();
+    pmrem.dispose();
     renderer.dispose();
     canvas.remove();
     resetChip.remove();
   }
 
-  return {
-    setState,
-    setLevel,
-    onWord,
-    resetView,
-    destroy,
-  };
+  function debug() {
+    return {
+      state,
+      arms: arms.map((a) => [a.shoulder.rotation.z, a.elbow.rotation.z, a.wrist.rotation.z, a.target.x, a.target.y]),
+      waves: waves.filter((w) => w.mesh.visible).map((w) => [w.kind, w.life, w.mesh.scale.x, w.mesh.material.opacity]),
+      pose: { ...pose, irisColor: pose.irisColor.getHexString() },
+      speakEnergy, murmurLeft, level,
+    };
+  }
+
+  return { setState, setLevel, onWord, murmur, resetView, destroy, debug, get state() { return state; } };
 }
