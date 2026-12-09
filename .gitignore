@@ -8,3 +8,5 @@ samples/*.aiff
 .DS_Store
 .env.*
 !.env.example
+samples/*.wav
+chrome-prof/

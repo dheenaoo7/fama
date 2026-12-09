@@ -1,7 +1,7 @@
 [project]
 name = "procucev-stt"
 version = "0.1.0"
-description = "Add your description here"
+description = "Real-time Hindi + English speech-to-text with a talking 3D mascot"
 readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
